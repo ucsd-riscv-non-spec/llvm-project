@@ -1,6 +1,6 @@
 # Non-Spec optimization guide
 
-What the Non-Spec compiler flags do, when to change them, and what to watch for. It covers `riscv-ns-*` options in `llvm/lib/Target/RISCV`, plus the two loop fission options that do not have that prefix. Originally written against `302081b0c246` (branch `call-target-hoisting`), 2026-11-12. Version promotion and branchless select coverage was added against `48bfcf153beb`, 2026-11-14.
+What the Non-Spec compiler flags do, when to change them, and what to watch for. It covers `riscv-ns-*` options in `llvm/lib/Target/RISCV`, plus the two loop fission options that do not have that prefix, and the `-mtune=pbtb-o3` tuning (section 9). Originally written against `302081b0c246` (branch `call-target-hoisting`), 2026-11-12. Version promotion and branchless select coverage was added against `48bfcf153beb`, 2026-11-14, and `pbtb-o3` against `8f90da2b2365`, 2026-12-07.
 
 The other files in `ns-docs/` hold the design and measurements behind the newer options. This guide links to them and does not repeat them. The original example outputs in sections 2–5 came from the `llc-dev` build at `302081b0c246` and have not been regenerated for the newer defaults.
 
@@ -39,6 +39,7 @@ The other files in `ns-docs/` hold the design and measurements behind the newer 
 | `-riscv-ns-disable-call-target-hoisting` | call-target hoisting on | 5.6 |
 | `-riscv-ns-hoist-call-target-max-freq-ratio=N` | 1 (0 = no limit) | 5.7 |
 | `-riscv-ns-disable-branch-reg-hints` | hints on | 5.8 |
+| `-mtune=pbtb-o3` (a Clang option, not `-mllvm`) | generic tuning | [9](#9-tuning-for-the-gem5-core) |
 
 Everything is on by default except the three `-riscv-ns-swp-*` extensions (`speculative`, `shift-recurrences`, `toggles`), which are opt-in.
 
@@ -617,3 +618,21 @@ semantics, pipeline placement, remarks, tests and the recorded tiffmedian result
 
 See [branchless-select.md](branchless-select.md) for examples, poison/undef
 handling, tests and the recorded GSM result.
+
+## 9. Tuning for the gem5 core
+
+- **Default:** generic tuning, with no scheduling model. `-mtune=pbtb-o3`
+  selects the tuning for the gem5 O3 core of `riscv_o3_core.py`; in a workspace
+  configuration, put it in `flags`.
+- **What it does:** a scheduling model measured on that core (4 instructions a
+  cycle from fetch, 5-cycle loads, its units and latencies, an 8-cycle
+  mispredict), 16-byte function and loop alignment for its fetch blocks, and
+  64-byte cache lines. The Non-Spec passes run after scheduling and do not
+  change.
+- **Effect:** -4.6% on stringsearch, -0.7% on dijkstra and +0.25% on
+  basicmath, all from the loop alignment: the model alone is neutral on
+  cycles. The alignment also makes cycle counts nearly independent of where
+  the code lands.
+
+See [pbtb-o3.md](pbtb-o3.md) for the measurements, the A/B results and
+[`pbtb-o3-microbench.py`](pbtb-o3-microbench.py), which re-measures the core.
