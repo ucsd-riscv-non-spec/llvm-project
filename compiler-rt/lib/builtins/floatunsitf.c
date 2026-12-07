@@ -16,6 +16,30 @@
 #include "fp_lib.h"
 
 #if defined(CRT_HAS_TF_MODE)
+
+#if defined(__riscv) && defined(__riscv_d) && defined(CRT_HAS_IEEE_TF)
+// A 32-bit integer converts to double exactly, raising no flags, and a
+// double widens to binary128 with shifts.
+static __inline fp_t fromExactDouble(double d) {
+  union {
+    double d;
+    uint64_t u;
+  } v = {.d = d};
+  const uint64_t exp = v.u >> 52 & 0x7ff;
+  const uint64_t frac = v.u & ((UINT64_C(1) << 52) - 1);
+  // A zero exponent (only for zero here) stays zero.
+  const uint64_t hi = (v.u >> 63 << 63) |
+                      ((exp + (0x3fff - 0x3ff)) & -(uint64_t)(exp != 0)) << 48 |
+                      frac >> 4;
+  return fromRep((rep_t)hi << 64 | (rep_t)(frac << 60));
+}
+
+COMPILER_RT_ABI fp_t __floatunsitf(su_int a) {
+  return fromExactDouble((double)a);
+}
+
+#else
+
 COMPILER_RT_ABI fp_t __floatunsitf(su_int a) {
 
   const int aWidth = sizeof a * CHAR_BIT;
@@ -36,5 +60,7 @@ COMPILER_RT_ABI fp_t __floatunsitf(su_int a) {
   result += (rep_t)(exponent + exponentBias) << significandBits;
   return fromRep(result);
 }
+
+#endif
 
 #endif
