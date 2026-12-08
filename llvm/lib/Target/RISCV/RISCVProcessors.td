@@ -106,6 +106,17 @@ def GENERIC : RISCVTuneProcessorModel<"generic", NoSchedModel>, GenericTuneInfo;
 def GENERIC_OOO : RISCVTuneProcessorModel<"generic-ooo", GenericOOOModel>,
                   GenericTuneInfo;
 
+// The gem5 O3 core of the PBTB gem5 fork
+// (pbtb/configs/pbtb/riscv_o3_core.py). See RISCVSchedPBTBO3.td.
+def PBTB_O3 : RISCVTuneProcessorModel<"pbtb-o3", PBTBO3Model>, RISCVTuneInfo {
+  // Fetch reads aligned 16-byte blocks, so a function or loop that starts
+  // part way into one wastes the rest of that fetch.
+  let PrefFunctionAlignment = 16;
+  let PrefLoopAlignment = 16;
+  // gem5's classic caches have 64-byte lines.
+  let CacheLineSize = 64;
+}
+
 def MIPS_P8700 : RISCVProcessorModel<"mips-p8700",
                                      MIPSP8700Model,
                                      [Feature64Bit,
