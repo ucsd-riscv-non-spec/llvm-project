@@ -21,7 +21,7 @@
 
 #include "fp_div_impl.inc"
 
-#if defined(CRT_HAS_IEEE_TF) && defined(__riscv)
+#if defined(CRT_HAS_IEEE_TF) && defined(CRT_NS_RISCV)
 
 // Operands that are not normal numbers, and quotients that may overflow or
 // be denormal.

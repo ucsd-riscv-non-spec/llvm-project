@@ -14,7 +14,7 @@
 #define DST_QUAD
 #include "fp_extend_impl.inc"
 
-#if defined(__riscv) && defined(CRT_HAS_IEEE_TF)
+#if defined(CRT_NS_RISCV) && defined(CRT_HAS_IEEE_TF)
 
 // Denormal operands.
 static __attribute__((noinline)) dst_t extenddftf2_special(src_t a) {

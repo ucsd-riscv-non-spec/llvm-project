@@ -34,6 +34,7 @@ _Static_assert(sizeof(GCC_CMP_RESULT) == sizeof(CMP_RESULT),
                "SOFTFP ABI not compatible with GCC");
 #endif
 
+#if defined(CRT_NS_RISCV)
 // Without branches: -1 if a < b, 0 if a == b, 1 if a > b, and `unordered`
 // if either is NaN.
 static inline CMP_RESULT __cmpXf2__(fp_t a, fp_t b, CMP_RESULT unordered) {
@@ -51,6 +52,7 @@ static inline CMP_RESULT __cmpXf2__(fp_t a, fp_t b, CMP_RESULT unordered) {
   const CMP_RESULT mask = -(CMP_RESULT)isUnordered;
   return (ordered & ~mask) | (unordered & mask);
 }
+#endif
 
 enum {
   LE_LESS = -1,
@@ -60,7 +62,44 @@ enum {
 };
 
 static inline CMP_RESULT __leXf2__(fp_t a, fp_t b) {
+#if defined(CRT_NS_RISCV)
   return __cmpXf2__(a, b, LE_UNORDERED);
+#else
+  const srep_t aInt = toRep(a);
+  const srep_t bInt = toRep(b);
+  const rep_t aAbs = aInt & absMask;
+  const rep_t bAbs = bInt & absMask;
+
+  // If either a or b is NaN, they are unordered.
+  if (aAbs > infRep || bAbs > infRep)
+    return LE_UNORDERED;
+
+  // If a and b are both zeros, they are equal.
+  if ((aAbs | bAbs) == 0)
+    return LE_EQUAL;
+
+  // If at least one of a and b is positive, we get the same result comparing
+  // a and b as signed integers as we would with a floating-point compare.
+  if ((aInt & bInt) >= 0) {
+    if (aInt < bInt)
+      return LE_LESS;
+    else if (aInt == bInt)
+      return LE_EQUAL;
+    else
+      return LE_GREATER;
+  } else {
+    // Otherwise, both are negative, so we need to flip the sense of the
+    // comparison to get the correct result.  (This assumes a twos- or ones-
+    // complement integer representation; if integers are represented in a
+    // sign-magnitude representation, then this flip is incorrect).
+    if (aInt > bInt)
+      return LE_LESS;
+    else if (aInt == bInt)
+      return LE_EQUAL;
+    else
+      return LE_GREATER;
+  }
+#endif
 }
 
 enum {
@@ -71,7 +110,34 @@ enum {
 };
 
 static inline CMP_RESULT __geXf2__(fp_t a, fp_t b) {
+#if defined(CRT_NS_RISCV)
   return __cmpXf2__(a, b, GE_UNORDERED);
+#else
+  const srep_t aInt = toRep(a);
+  const srep_t bInt = toRep(b);
+  const rep_t aAbs = aInt & absMask;
+  const rep_t bAbs = bInt & absMask;
+
+  if (aAbs > infRep || bAbs > infRep)
+    return GE_UNORDERED;
+  if ((aAbs | bAbs) == 0)
+    return GE_EQUAL;
+  if ((aInt & bInt) >= 0) {
+    if (aInt < bInt)
+      return GE_LESS;
+    else if (aInt == bInt)
+      return GE_EQUAL;
+    else
+      return GE_GREATER;
+  } else {
+    if (aInt > bInt)
+      return GE_LESS;
+    else if (aInt == bInt)
+      return GE_EQUAL;
+    else
+      return GE_GREATER;
+  }
+#endif
 }
 
 static inline CMP_RESULT __unordXf2__(fp_t a, fp_t b) {

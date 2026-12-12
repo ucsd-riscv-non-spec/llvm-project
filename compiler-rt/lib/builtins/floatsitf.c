@@ -17,7 +17,7 @@
 
 #if defined(CRT_HAS_TF_MODE)
 
-#if defined(__riscv) && defined(__riscv_d) && defined(CRT_HAS_IEEE_TF)
+#if defined(CRT_NS_RISCV) && defined(__riscv_d) && defined(CRT_HAS_IEEE_TF)
 // A 32-bit integer converts to double exactly, raising no flags, and a
 // double widens to binary128 with shifts.
 static __inline fp_t fromExactDouble(double d) {

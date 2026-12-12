@@ -20,6 +20,13 @@
 #ifndef FP_LIB_HEADER
 #define FP_LIB_HEADER
 
+// Non-Spec: the branchless RISC-V soft-float routines are off unless the build
+// defines CRT_NS_BRANCHLESS (for example -DCRT_NS_BRANCHLESS in the
+// configuration's flags). Without it every file below is upstream's code.
+#if defined(__riscv) && defined(CRT_NS_BRANCHLESS)
+#define CRT_NS_RISCV 1
+#endif
+
 #include "int_lib.h"
 #include "int_math.h"
 #include "int_types.h"
@@ -133,7 +140,7 @@ static __inline int rep_clz(rep_t a) {
 #define Word_3(a) (uint64_t)((a >> 32) & Word_LoMask)
 #define Word_4(a) (uint64_t)(a & Word_LoMask)
 
-#if defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_mul)
+#if defined(CRT_NS_RISCV) && __riscv_xlen == 64 && defined(__riscv_mul)
 // 128x128 -> 256 wide multiply from four 64x64 -> 128 products, each a
 // mul/mulhu pair.
 static __inline void wideMultiply(rep_t a, rep_t b, rep_t *hi, rep_t *lo) {

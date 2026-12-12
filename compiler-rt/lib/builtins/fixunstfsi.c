@@ -13,7 +13,7 @@
 typedef su_int fixuint_t;
 #include "fp_fixuint_impl.inc"
 
-#if defined(__riscv) && defined(CRT_HAS_IEEE_TF)
+#if defined(CRT_NS_RISCV) && defined(CRT_HAS_IEEE_TF)
 // __fixuint without branches.
 COMPILER_RT_ABI su_int __fixunstfsi(fp_t a) {
   const rep_t aRep = toRep(a);
