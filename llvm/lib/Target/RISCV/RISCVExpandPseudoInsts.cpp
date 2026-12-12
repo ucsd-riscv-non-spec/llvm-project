@@ -17,10 +17,10 @@
 #include "RISCVTargetMachine.h"
 
 #include "llvm/CodeGen/LivePhysRegs.h"
+#include "llvm/CodeGen/MachineCycleAnalysis.h"
 #include "llvm/CodeGen/MachineDominators.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
-#include "llvm/CodeGen/MachineLoopInfo.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/Support/CommandLine.h"
@@ -36,6 +36,8 @@ static cl::opt<bool> DisableSplitExitJumps(
 
 STATISTIC(NumExitJumpsSplit,
           "Number of jumps after a conditional PB moved to their own block");
+STATISTIC(NumMultiEntryLoops,
+          "Number of hardware loops with more than one entry");
 
 #define RISCV_EXPAND_PSEUDO_NAME "RISC-V pseudo instruction expansion pass"
 #define RISCV_PRERA_EXPAND_PSEUDO_NAME "RISC-V Pre-RA pseudo instruction expansion pass"
@@ -47,7 +49,8 @@ class RISCVExpandPseudo : public MachineFunctionPass {
 public:
   const RISCVSubtarget *STI;
   const RISCVInstrInfo *TII;
-  const MachineLoopInfo *MLI;
+  // Cycles, not loops: a hardware loop may have more than one entry by now.
+  const MachineCycleInfo *MCI;
   const MachineDominatorTree *MDT;
   static char ID;
 
@@ -57,7 +60,7 @@ public:
 
   void getAnalysisUsage(AnalysisUsage &AU) const override {
     MachineFunctionPass::getAnalysisUsage(AU);
-    AU.addRequired<MachineLoopInfoWrapperPass>();
+    AU.addRequired<MachineCycleInfoWrapperPass>();
     AU.addRequired<MachineDominatorTreeWrapperPass>();
   }
 
@@ -154,7 +157,7 @@ char RISCVExpandPseudo::ID = 0;
 bool RISCVExpandPseudo::runOnMachineFunction(MachineFunction &MF) {
   STI = &MF.getSubtarget<RISCVSubtarget>();
   TII = STI->getInstrInfo();
-  MLI = &getAnalysis<MachineLoopInfoWrapperPass>().getLI();
+  MCI = &getAnalysis<MachineCycleInfoWrapperPass>().getCycleInfo();
   MDT = &getAnalysis<MachineDominatorTreeWrapperPass>().getDomTree();
 
 #ifndef NDEBUG
@@ -272,20 +275,44 @@ void RISCVExpandPseudo::collectLoopSetups(MachineFunction &MF) {
       // block may since have been split, e.g. to lower a select hoisted into
       // it, so search every block dominating the loop. The setup must run
       // each time the loop is entered, so it is not outside the parent loop.
-      MachineLoop *ML = MLI->getLoopFor(&MBB);
-      assert(ML && "loop end outside a loop");
+      //
+      // The loop may also have lost its header: block placement can
+      // tail-duplicate the header into the preheader and the latch, and the
+      // preheader then branches straight to two blocks of the loop. That is
+      // a cycle with two entries, which MachineLoopInfo does not see as a
+      // loop, so the search uses cycles. Such a loop can also hold smaller
+      // cycles through the loop end's block, so the loop is the innermost
+      // cycle around the loop end that has the setup above it: try each in
+      // turn, from the innermost. For an ordinary loop that is the first.
+      //
+      // For each cycle, the search starts from the block that dominates every
+      // entry: the header of an ordinary loop, whose setup is above it, or,
+      // for a cycle with several entries, the block above them (the
+      // preheader), which may hold the setup itself.
+      assert(MCI->getCycle(&MBB) && "loop end outside a cycle");
       MachineInstr *Setup = nullptr;
-      for (MachineDomTreeNode *Node = MDT->getNode(ML->getHeader())->getIDom();
-           Node && !Setup; Node = Node->getIDom()) {
-        MachineBasicBlock *BB = Node->getBlock();
-        if (MLI->getLoopFor(BB) != ML->getParentLoop())
-          break;
-        for (MachineInstr &SetupMI : llvm::reverse(*BB)) {
-          if (SetupMI.getOpcode() == RISCV::PseudoLoopSetup) {
-            Setup = &SetupMI;
+      for (MachineCycle *Cycle = MCI->getCycle(&MBB); Cycle && !Setup;
+           Cycle = Cycle->getParentCycle()) {
+        MachineBasicBlock *Dom = Cycle->getHeader();
+        for (MachineBasicBlock *Entry : Cycle->getEntries())
+          Dom = MDT->findNearestCommonDominator(Dom, Entry);
+        MachineDomTreeNode *Start = MDT->getNode(Dom);
+        if (Cycle->contains(Dom))
+          Start = Start->getIDom();
+        for (MachineDomTreeNode *Node = Start; Node && !Setup;
+             Node = Node->getIDom()) {
+          MachineBasicBlock *BB = Node->getBlock();
+          if (MCI->getCycle(BB) != Cycle->getParentCycle())
             break;
+          for (MachineInstr &SetupMI : llvm::reverse(*BB)) {
+            if (SetupMI.getOpcode() == RISCV::PseudoLoopSetup) {
+              Setup = &SetupMI;
+              break;
+            }
           }
         }
+        if (Setup && Cycle->getEntries().size() > 1)
+          ++NumMultiEntryLoops;
       }
       if (!Setup || !Paired.insert(Setup).second)
         report_fatal_error("hardware loop in " + MF.getName() +
