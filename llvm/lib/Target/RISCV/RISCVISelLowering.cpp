@@ -22030,8 +22030,10 @@ static MachineBasicBlock *emitFROUND(MachineInstr &MI, MachineBasicBlock *MBB,
   if (MI.getFlag(MachineInstr::MIFlag::NoFPExcept))
     MIB->setFlag(MachineInstr::MIFlag::NoFPExcept);
 
-  // Insert branch.
-  BuildMI(MBB, DL, TII.get(RISCV::BEQ))
+  // Insert branch. Like every branch, it is a pseudo that RISCVExpandPseudo
+  // turns into a set-up and a PB; analyzeBranch and reverseBranchCondition
+  // only know those.
+  BuildMI(MBB, DL, TII.get(RISCVCC::getBrCond(RISCVCC::COND_EQ)))
       .addReg(CmpReg)
       .addReg(RISCV::X0)
       .addMBB(DoneMBB);
