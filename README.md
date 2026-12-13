@@ -13,6 +13,8 @@ Non-speculative RISCV modification to the [LLVM Project](https://github.com/llvm
 	- Pushes each in-loop branch's condition into its branch register's FIFO
 	  N iterations before the PB consumes it
 	- See RISCVBranchConditionPipelining.cpp and the llvm.riscv.ns.cond.* intrinsics
+- Added the `pbtb-o3` tune CPU (`-mtune=pbtb-o3`): a scheduling model and alignment for the gem5 O3 core
+	- See RISCVSchedPBTBO3.td and [ns-docs/pbtb-o3.md](ns-docs/pbtb-o3.md)
 	
 ## New Compiler Flags
 | Flag                                      | Description                                              |

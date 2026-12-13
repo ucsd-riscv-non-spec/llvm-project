@@ -26,4 +26,16 @@ typedef enum {
 CRT_FE_ROUND_MODE __fe_getround(void);
 int __fe_raise_inexact(void);
 
+#if defined(__riscv) && defined(CRT_NS_BRANCHLESS) && \
+    (defined(__riscv_f) || defined(__riscv_zfinx))
+#define CRT_FE_RISCV_FCSR 1
+// Sets fflags.NX when inexact is 1 and returns fcsr as it was, in a single
+// CSR access: the rounding mode is in bits 7:5 of the result.
+static __inline unsigned __fe_riscv_fcsr_raise_inexact(unsigned inexact) {
+  unsigned fcsr;
+  __asm__ __volatile__("csrrs %0, fcsr, %1" : "=r"(fcsr) : "r"(inexact));
+  return fcsr;
+}
+#endif
+
 #endif // FP_MODE_H

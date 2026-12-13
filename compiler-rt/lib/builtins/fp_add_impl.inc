@@ -150,6 +150,21 @@ static __inline fp_t __addXf3__(fp_t a, fp_t b) {
 
   // Perform the final rounding.  The result may overflow to infinity, but
   // that is the correct result in that case.
+#if defined(CRT_FE_RISCV_FCSR)
+  // Read the rounding mode and raise inexact with one CSR access, and pick
+  // the increment without branching. Rounding modes other than RTZ, RDN and
+  // RUP round to nearest, like __fe_getround.
+  {
+    const bool inexact = roundGuardSticky != 0;
+    const unsigned frm = __fe_riscv_fcsr_raise_inexact(inexact) >> 5 & 7;
+    const bool nearest = (frm == 0) | (frm > 3);
+    const bool halfUp = (roundGuardSticky > 0x4) |
+                        ((roundGuardSticky == 0x4) & (bool)(result & 1));
+    const bool negative = resultSign != 0;
+    result += (nearest & halfUp) | ((frm == 2) & inexact & negative) |
+              ((frm == 3) & inexact & !negative);
+  }
+#else
   switch (__fe_getround()) {
   case CRT_FE_TONEAREST:
     if (roundGuardSticky > 0x4)
@@ -168,5 +183,6 @@ static __inline fp_t __addXf3__(fp_t a, fp_t b) {
   }
   if (roundGuardSticky)
     __fe_raise_inexact();
+#endif
   return fromRep(result);
 }

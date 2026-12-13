@@ -20,6 +20,13 @@
 #ifndef FP_LIB_HEADER
 #define FP_LIB_HEADER
 
+// Non-Spec: the branchless RISC-V soft-float routines are off unless the build
+// defines CRT_NS_BRANCHLESS (for example -DCRT_NS_BRANCHLESS in the
+// configuration's flags). Without it every file below is upstream's code.
+#if defined(__riscv) && defined(CRT_NS_BRANCHLESS)
+#define CRT_NS_RISCV 1
+#endif
+
 #include "int_lib.h"
 #include "int_math.h"
 #include "int_types.h"
@@ -133,6 +140,22 @@ static __inline int rep_clz(rep_t a) {
 #define Word_3(a) (uint64_t)((a >> 32) & Word_LoMask)
 #define Word_4(a) (uint64_t)(a & Word_LoMask)
 
+#if defined(CRT_NS_RISCV) && __riscv_xlen == 64 && defined(__riscv_mul)
+// 128x128 -> 256 wide multiply from four 64x64 -> 128 products, each a
+// mul/mulhu pair.
+static __inline void wideMultiply(rep_t a, rep_t b, rep_t *hi, rep_t *lo) {
+  const uint64_t a0 = (uint64_t)a, a1 = (uint64_t)(a >> 64);
+  const uint64_t b0 = (uint64_t)b, b1 = (uint64_t)(b >> 64);
+  const __uint128_t p00 = (__uint128_t)a0 * b0;
+  const __uint128_t p01 = (__uint128_t)a0 * b1;
+  const __uint128_t p10 = (__uint128_t)a1 * b0;
+  const __uint128_t p11 = (__uint128_t)a1 * b1;
+  // At most 3 * (2^64 - 1): no overflow.
+  const __uint128_t mid = (p00 >> 64) + (uint64_t)p01 + (uint64_t)p10;
+  *lo = (uint64_t)p00 | mid << 64;
+  *hi = p11 + (p01 >> 64) + (p10 >> 64) + (mid >> 64);
+}
+#else
 // 128x128 -> 256 wide multiply for platforms that don't have such an operation;
 // many 64-bit platforms have this operation, but they tend to have hardware
 // floating-point, so we don't bother with a special case for them here.
@@ -177,6 +200,7 @@ static __inline void wideMultiply(rep_t a, rep_t b, rep_t *hi, rep_t *lo) {
   *hi = (r1 >> 64) + (sum1 >> 96) + (sum2 >> 64) + (sum3 >> 32) + sum4 +
         (sum5 << 32) + (sum6 << 64) + carry;
 }
+#endif
 #undef Word_1
 #undef Word_2
 #undef Word_3

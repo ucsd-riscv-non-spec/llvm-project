@@ -100,6 +100,10 @@ private:
   /// Size of any opaque stack adjustment due to QCI Interrupt instructions.
   unsigned QCIInterruptStackSize = 0;
 
+  /// Callee-saved B-registers saved in case setup hoisting needs them, beyond
+  /// those the function needs as it stands when the frame is laid out.
+  unsigned SpareBranchRegSaves = 0;
+
   /// Store Frame Indexes for Interrupt-Related CSR Spills.
   SmallVector<int, 2> InterruptCSRFrameIndexes;
 
@@ -189,6 +193,9 @@ public:
 
   unsigned getRVPushRegs() const { return RVPushRegs; }
   void setRVPushRegs(unsigned Regs) { RVPushRegs = Regs; }
+
+  unsigned getSpareBranchRegSaves() const { return SpareBranchRegSaves; }
+  void setSpareBranchRegSaves(unsigned N) { SpareBranchRegSaves = N; }
 
   unsigned getRVPushStackSize() const { return RVPushStackSize; }
   void setRVPushStackSize(unsigned Size) { RVPushStackSize = Size; }

@@ -34,6 +34,26 @@ _Static_assert(sizeof(GCC_CMP_RESULT) == sizeof(CMP_RESULT),
                "SOFTFP ABI not compatible with GCC");
 #endif
 
+#if defined(CRT_NS_RISCV)
+// Without branches: -1 if a < b, 0 if a == b, 1 if a > b, and `unordered`
+// if either is NaN.
+static inline CMP_RESULT __cmpXf2__(fp_t a, fp_t b, CMP_RESULT unordered) {
+  const srep_t aInt = toRep(a);
+  const srep_t bInt = toRep(b);
+  const rep_t aAbs = aInt & absMask;
+  const rep_t bAbs = bInt & absMask;
+  const bool isUnordered = (aAbs > infRep) | (bAbs > infRep);
+  // Both zeros are equal.
+  const bool equal = (aInt == bInt) | ((aAbs | bAbs) == 0);
+  // Comparing as signed integers gives the floating-point order unless both
+  // are negative, when it is reversed (a and b differ here unless equal).
+  const bool less = (aInt < bInt) ^ ((aInt & bInt) < 0);
+  const CMP_RESULT ordered = (CMP_RESULT)!equal * (1 - 2 * (CMP_RESULT)less);
+  const CMP_RESULT mask = -(CMP_RESULT)isUnordered;
+  return (ordered & ~mask) | (unordered & mask);
+}
+#endif
+
 enum {
   LE_LESS = -1,
   LE_EQUAL = 0,
@@ -42,6 +62,9 @@ enum {
 };
 
 static inline CMP_RESULT __leXf2__(fp_t a, fp_t b) {
+#if defined(CRT_NS_RISCV)
+  return __cmpXf2__(a, b, LE_UNORDERED);
+#else
   const srep_t aInt = toRep(a);
   const srep_t bInt = toRep(b);
   const rep_t aAbs = aInt & absMask;
@@ -76,6 +99,7 @@ static inline CMP_RESULT __leXf2__(fp_t a, fp_t b) {
     else
       return LE_GREATER;
   }
+#endif
 }
 
 enum {
@@ -86,6 +110,9 @@ enum {
 };
 
 static inline CMP_RESULT __geXf2__(fp_t a, fp_t b) {
+#if defined(CRT_NS_RISCV)
+  return __cmpXf2__(a, b, GE_UNORDERED);
+#else
   const srep_t aInt = toRep(a);
   const srep_t bInt = toRep(b);
   const rep_t aAbs = aInt & absMask;
@@ -110,6 +137,7 @@ static inline CMP_RESULT __geXf2__(fp_t a, fp_t b) {
     else
       return GE_GREATER;
   }
+#endif
 }
 
 static inline CMP_RESULT __unordXf2__(fp_t a, fp_t b) {
