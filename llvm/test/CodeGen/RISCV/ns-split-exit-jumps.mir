@@ -16,22 +16,22 @@ body:             |
   ; which always jumps; what is live into the jump's target is live into it.
   ; CHECK-LABEL: name: split
   ; CHECK:       bb.0:
-  ; CHECK-NEXT:    successors: %bb.2(0x7c000000), %bb.[[J:[0-9]+]](0x04000000)
+  ; CHECK-NEXT:    successors: %bb.1(0x7c000000), %bb.[[J:[0-9]+]](0x04000000)
   ; CHECK:         [[C:%[0-9]+]]:pbr = BMOVC_BNE
-  ; CHECK-NEXT:    PseudoPBC [[C]], %bb.2
+  ; CHECK-NEXT:    PseudoPBC [[C]], %bb.1
   ; CHECK-NOT:   {{BMOV|Pseudo|ADDI}}
   ; CHECK:       bb.[[J]]:
-  ; CHECK-NEXT:    successors: %bb.1(0x80000000)
+  ; CHECK-NEXT:    successors: %bb.2(0x80000000)
   ; CHECK-NEXT:    liveins: $x12
   ; CHECK-NOT:   {{BMOV|Pseudo|ADDI}}
   ; CHECK:         [[U:%[0-9]+]]:pbr = BMOVS_J <mcsymbol {{.*}}>
-  ; CHECK-NEXT:    [[U]]:pbr = BMOVT_J [[U]], %bb.1
-  ; CHECK-NEXT:    PseudoPBU [[U]], %bb.1
+  ; CHECK-NEXT:    [[U]]:pbr = BMOVT_J [[U]], %bb.2
+  ; CHECK-NEXT:    PseudoPBU [[U]], %bb.2
   ; CHECK-NOT:   {{BMOV|Pseudo|ADDI}}
   ; CHECK:       bb.1:
   ; OFF-LABEL:   name: split
   ; OFF:         bb.0:
-  ; OFF-NEXT:      successors: %bb.2(0x7c000000), %bb.1(0x04000000)
+  ; OFF-NEXT:      successors: %bb.1(0x7c000000), %bb.2(0x04000000)
   ; OFF:           PseudoPBC
   ; OFF-NEXT:      BMOVS_J
   ; OFF-NEXT:      BMOVT_J
@@ -39,19 +39,19 @@ body:             |
   ; OFF-NOT:   {{BMOV|Pseudo|ADDI}}
   ; OFF:         bb.1:
   bb.0:
-    successors: %bb.2(0x7c000000), %bb.1(0x04000000)
+    successors: %bb.1(0x7c000000), %bb.2(0x04000000)
     liveins: $x10, $x11, $x12
 
-    PseudoBRNE $x10, $x11, %bb.2
-    PseudoBR %bb.1
+    PseudoBRNE $x10, $x11, %bb.1
+    PseudoBR %bb.2
 
   bb.1:
-    liveins: $x12
-    $x10 = ADDI $x12, 1
+    liveins: $x10
     PseudoRET implicit $x10
 
   bb.2:
-    liveins: $x10
+    liveins: $x12
+    $x10 = ADDI $x12, 1
     PseudoRET implicit $x10
 ...
 ---
@@ -61,20 +61,23 @@ body:             |
   ; Both edges go to one block, so they share one successor entry, which
   ; cannot be given to a new block alone: left as it is.
   ; CHECK-LABEL: name: same_target
-  ; CHECK:         PseudoPBC {{%[0-9]+}}, %bb.1
+  ; CHECK:         PseudoPBC {{%[0-9]+}}, %bb.2
   ; CHECK-NEXT:    BMOVS_J
   ; CHECK-NEXT:    BMOVT_J
-  ; CHECK-NEXT:    PseudoPBU {{%[0-9]+}}, %bb.1
+  ; CHECK-NEXT:    PseudoPBU {{%[0-9]+}}, %bb.2
   ; CHECK-NOT:   {{BMOV|Pseudo|ADDI}}
   ; CHECK:       bb.1:
   bb.0:
-    successors: %bb.1
+    successors: %bb.2
     liveins: $x10, $x11
 
-    PseudoBRNE $x10, $x11, %bb.1
-    PseudoBR %bb.1
+    PseudoBRNE $x10, $x11, %bb.2
+    PseudoBR %bb.2
 
   bb.1:
+    PseudoRET
+
+  bb.2:
     liveins: $x10
     PseudoRET implicit $x10
 ...
@@ -85,23 +88,23 @@ body:             |
   ; A queue's branch followed by a jump is split the same way.
   ; CHECK-LABEL: name: queue
   ; CHECK:       bb.0:
-  ; CHECK-NEXT:    successors: %bb.2(0x40000000), %bb.[[J:[0-9]+]](0x40000000)
-  ; CHECK:         PseudoPBC {{%[0-9]+}}, %bb.2
+  ; CHECK-NEXT:    successors: %bb.1(0x40000000), %bb.[[J:[0-9]+]](0x40000000)
+  ; CHECK:         PseudoPBC {{%[0-9]+}}, %bb.1
   ; CHECK-NOT:   {{BMOV|Pseudo|ADDI}}
   ; CHECK:       bb.[[J]]:
-  ; CHECK-NEXT:    successors: %bb.1(0x80000000)
+  ; CHECK-NEXT:    successors: %bb.2(0x80000000)
   ; CHECK-NOT:   {{BMOV|Pseudo|ADDI}}
   ; CHECK:         BMOVS_J
-  ; CHECK-NEXT:    BMOVT_J {{%[0-9]+}}, %bb.1
-  ; CHECK-NEXT:    PseudoPBU {{%[0-9]+}}, %bb.1
+  ; CHECK-NEXT:    BMOVT_J {{%[0-9]+}}, %bb.2
+  ; CHECK-NEXT:    PseudoPBU {{%[0-9]+}}, %bb.2
   bb.0:
-    successors: %bb.2(0x40000000), %bb.1(0x40000000)
+    successors: %bb.1(0x40000000), %bb.2(0x40000000)
     liveins: $x10, $x11
 
     PseudoNSQInit 3
     PseudoNSQPush 3, $x10, $x11, 2
-    PseudoNSQBR 3, 1, %bb.2
-    PseudoBR %bb.1
+    PseudoNSQBR 3, 1, %bb.1
+    PseudoBR %bb.2
 
   bb.1:
     PseudoRET
@@ -130,4 +133,40 @@ body:             |
 
   bb.2:
     PseudoRET
+...
+---
+name:            jump_to_next
+tracksRegLiveness: true
+body:             |
+  ; A jump to the next block in layout only falls through, so it is removed
+  ; instead of becoming a setup pair and a PB, with or without a conditional
+  ; branch before it. Block placement leaves such jumps where analyzeBranch
+  ; gives up, as after a hardware loop's PseudoLoopEnd.
+  ; CHECK-LABEL: name: jump_to_next
+  ; CHECK:       bb.0:
+  ; CHECK-NOT:     PseudoPBU
+  ; CHECK:         PseudoPBC {{%[0-9]+}}, %bb.2
+  ; CHECK-NOT:     PseudoPBU
+  ; CHECK:       bb.1:
+  ; CHECK-NOT:     {{BMOV|Pseudo}}
+  ; CHECK:         ADDI
+  ; CHECK-NOT:     {{BMOV|Pseudo}}
+  ; CHECK:       bb.2:
+  bb.0:
+    successors: %bb.2(0x40000000), %bb.1(0x40000000)
+    liveins: $x10, $x11
+
+    PseudoBRNE $x10, $x11, %bb.2
+    PseudoBR %bb.1
+
+  bb.1:
+    successors: %bb.2
+    liveins: $x10
+
+    $x10 = ADDI $x10, 1
+    PseudoBR %bb.2
+
+  bb.2:
+    liveins: $x10
+    PseudoRET implicit $x10
 ...

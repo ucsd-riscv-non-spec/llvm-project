@@ -38,6 +38,8 @@ STATISTIC(NumExitJumpsSplit,
           "Number of jumps after a conditional PB moved to their own block");
 STATISTIC(NumMultiEntryLoops,
           "Number of hardware loops with more than one entry");
+STATISTIC(NumJumpsToNextRemoved,
+          "Number of jumps to the next block removed instead of expanded");
 
 #define RISCV_EXPAND_PSEUDO_NAME "RISC-V pseudo instruction expansion pass"
 #define RISCV_PRERA_EXPAND_PSEUDO_NAME "RISC-V Pre-RA pseudo instruction expansion pass"
@@ -670,6 +672,17 @@ bool RISCVExpandPseudo::expandBranch(MachineBasicBlock &MBB,
   Register BReg = MRI.createVirtualRegister(&RISCV::PBRRegClass);
   MachineBasicBlock *TBB = MBBI->getOperand(0).getMBB();
   DebugLoc DL = MBBI->getDebugLoc();
+
+  // A jump to the next block in layout only falls through, but as a PB it
+  // costs a setup pair and a branch. Block placement normally removes it,
+  // but cannot where analyzeBranch gives up, as after a hardware loop's
+  // PseudoLoopEnd. Nothing changes the layout after this pass.
+  if (MBB.isLayoutSuccessor(TBB) && MBBI == MBB.getLastNonDebugInstr()) {
+    MBBI->eraseFromParent();
+    ++NumJumpsToNextRemoved;
+    return true;
+  }
+
   MCContext &Context = MBB.getParent()->getContext();
   MCSymbol *Sym = Context.createTempSymbol("ns_j_");
 
