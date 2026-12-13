@@ -124,6 +124,9 @@ void initializeRISCVVMV0EliminationPass(PassRegistry &);
 FunctionPass* createRISCVBranchSetupHoistingPass();
 void initializeRISCVBranchSetupHoistingPass(PassRegistry &);
 
+FunctionPass *createRISCVPruneBranchRegSavesPass();
+void initializeRISCVPruneBranchRegSavesPass(PassRegistry &);
+
 FunctionPass *createRISCVBranchConditionPipeliningPass();
 void initializeRISCVBranchConditionPipeliningPass(PassRegistry &);
 

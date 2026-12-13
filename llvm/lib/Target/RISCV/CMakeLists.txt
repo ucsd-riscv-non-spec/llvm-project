@@ -39,6 +39,7 @@ add_llvm_target(RISCVCodeGen
   RISCVDeadRegisterDefinitions.cpp
   RISCVExpandAtomicPseudoInsts.cpp
   RISCVBranchSetupHoisting.cpp
+  RISCVPruneBranchRegSaves.cpp
   RISCVExpandPseudoInsts.cpp
   RISCVFoldMemOffset.cpp
   RISCVFrameLowering.cpp

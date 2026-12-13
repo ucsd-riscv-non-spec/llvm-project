@@ -153,6 +153,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeRISCVTarget() {
   initializeRISCVLoadStoreOptPass(*PR);
   initializeRISCVExpandAtomicPseudoPass(*PR);
   initializeRISCVBranchSetupHoistingPass(*PR);
+  initializeRISCVPruneBranchRegSavesPass(*PR);
   initializeRISCVBranchConditionPipeliningPass(*PR);
   initializeRISCVIRLoopFissionPass(*PR);
   initializeRISCVLoopDecideActPass(*PR);
@@ -627,6 +628,7 @@ void RISCVPassConfig::addPreEmitPass2() {
   addPass(createRISCVBranchSetupHoistingPass());
   addPass(createGreedyRegisterAllocator());
   addPass(createVirtRegRewriter());
+  addPass(createRISCVPruneBranchRegSavesPass());
 }
 
 void RISCVPassConfig::addMachineSSAOptimization() {

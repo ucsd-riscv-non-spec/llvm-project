@@ -9,6 +9,7 @@
 #include "RISCV.h"
 #include "RISCVBranchSetupAnalysis.h"
 #include "RISCVInstrInfo.h"
+#include "RISCVMachineFunctionInfo.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -327,6 +328,13 @@ BRegLiveness::BRegLiveness(const MachineFunction &MF,
       compute(getReg(Id), /*Clear=*/false);
     }
   }
+  // The callee-saved B-registers saved only in case hoisting brings loops
+  // that contain calls together stay out of the budget, so hoisting keeps as
+  // many B-registers live as it would without them, and the allocator, which
+  // cannot spill, has those to spare.
+  unsigned Spare =
+      MF.getInfo<RISCVMachineFunctionInfo>()->getSpareBranchRegSaves();
+  NumAssignable -= std::min(Spare, NumAssignable);
   for (unsigned I = 0, E = MRI.getNumVirtRegs(); I != E; ++I) {
     Register Reg = Register::index2VirtReg(I);
     if (getId(Reg) >= 0 && !MRI.reg_nodbg_empty(Reg)) {
@@ -618,6 +626,17 @@ bool RISCVBranchSetupHoisting::hintBranchRegs(
   for (const MCPhysReg *R = MRI.getCalleeSavedRegs(); *R; ++R)
     if (RISCV::PBRRegClass.contains(*R))
       CalleeSaved.set(*R - RISCV::B0);
+  // Hint none of the callee-saved B-registers saved only as spares (the last
+  // ones saved), so a function uses them only when the allocator needs room,
+  // and pays for their saves and restores only then.
+  unsigned Spare =
+      MF.getInfo<RISCVMachineFunctionInfo>()->getSpareBranchRegSaves();
+  for (int C = Assignable.find_last(); C >= 0 && Spare;
+       C = Assignable.find_prev(C))
+    if (CalleeSaved.test(C)) {
+      Assignable.reset(C);
+      --Spare;
+    }
 
   // The i-th branch in layout order prefers the i-th caller-saved register,
   // as this pass once renamed them, so that no two branches share one until

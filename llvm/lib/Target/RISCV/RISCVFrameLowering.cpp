@@ -1527,11 +1527,25 @@ static bool holdsBranchRegAroundLoop(const MachineInstr &MI) {
 /// call, and RISCVBranchSetupHoisting does not move setups above calls. The
 /// B-registers of RISCVLoopFission's split branches are assigned by the main
 /// register allocator, so they are already physical here.
-static unsigned getMaxBranchRegsAcrossCall(const MachineFunction &MF) {
+namespace {
+/// How many B-registers live around their loops may have to survive calls.
+struct BranchRegsAcrossCalls {
+  /// The most live across any one call, as the function stands now.
+  unsigned Max = 0;
+  /// All those whose loop contains a call. RISCVBranchSetupHoisting can move
+  /// the setups of different loops into one block, making them all live at
+  /// once, so this many may be live across a call by the time they are
+  /// assigned.
+  unsigned Bound = 0;
+};
+} // namespace
+
+static BranchRegsAcrossCalls getBranchRegsAcrossCalls(const MachineFunction &MF) {
+  BranchRegsAcrossCalls Result;
   if (llvm::none_of(MF, [](const MachineBasicBlock &MBB) {
         return llvm::any_of(MBB, holdsBranchRegAroundLoop);
       }))
-    return 0;
+    return Result;
 
   // Neither analysis changes the function, but the dominator tree only
   // takes a mutable one.
@@ -1545,7 +1559,7 @@ static unsigned getMaxBranchRegsAcrossCall(const MachineFunction &MF) {
         if (const MachineLoop *L = MLI.getLoopFor(&MBB))
           ++RegsPerLoop[L];
 
-  unsigned MaxRegs = 0;
+  SmallPtrSet<const MachineLoop *, 8> LoopsWithCalls;
   for (const MachineBasicBlock &MBB : MF) {
     // A tail call leaves the function, so nothing has to survive it.
     if (llvm::none_of(MBB, [](const MachineInstr &MI) {
@@ -1553,11 +1567,29 @@ static unsigned getMaxBranchRegsAcrossCall(const MachineFunction &MF) {
         }))
       continue;
     unsigned Regs = 0;
-    for (const MachineLoop *L = MLI.getLoopFor(&MBB); L; L = L->getParentLoop())
+    for (const MachineLoop *L = MLI.getLoopFor(&MBB); L;
+         L = L->getParentLoop()) {
       Regs += RegsPerLoop.lookup(L);
-    MaxRegs = std::max(MaxRegs, Regs);
+      LoopsWithCalls.insert(L);
+    }
+    Result.Max = std::max(Result.Max, Regs);
   }
-  return MaxRegs;
+  for (const MachineLoop *L : LoopsWithCalls)
+    Result.Bound += RegsPerLoop.lookup(L);
+  return Result;
+}
+
+/// Return the most B-registers that can be live across one call in \p MF,
+/// among those assigned after the frame is laid out.
+///
+/// Of those, only the B-registers of hardware loops and condition queues are
+/// live across a call, as each is live around its whole loop.
+/// RISCVExpandPseudo sets up every other branch directly before it, after any
+/// call, and RISCVBranchSetupHoisting does not move setups above calls. The
+/// B-registers of RISCVLoopFission's split branches are assigned by the main
+/// register allocator, so they are already physical here.
+static unsigned getMaxBranchRegsAcrossCall(const MachineFunction &MF) {
+  return getBranchRegsAcrossCalls(MF).Max;
 }
 
 void RISCVFrameLowering::determineCalleeSaves(MachineFunction &MF,
@@ -1567,22 +1599,31 @@ void RISCVFrameLowering::determineCalleeSaves(MachineFunction &MF,
 
   // A B-register live across a call has to be callee-saved to survive it, so
   // this function has to save the ones it uses. Most are only assigned after
-  // the frame is laid out, so save as many as can be live across one call,
-  // besides any the main register allocator already used;
-  // RISCVRegisterInfo::getReservedRegs keeps the rest from being assigned.
-  if (unsigned NumBRegs = getMaxBranchRegsAcrossCall(MF)) {
+  // the frame is laid out, and setup hoisting can still change how many are
+  // live at once. So save as many as could be live across calls, besides any
+  // the main register allocator already used, up to the number left.
+  // RISCVRegisterInfo::getReservedRegs keeps the rest from being assigned,
+  // and RISCVPruneBranchRegSaves drops the saves of those that end up unused.
+  BranchRegsAcrossCalls NumBRegs = getBranchRegsAcrossCalls(MF);
+  if (NumBRegs.Bound) {
     SmallVector<MCPhysReg, 8> FreeBRegCSRs;
     for (const MCPhysReg *R = MF.getRegInfo().getCalleeSavedRegs(); *R; ++R)
       if (RISCV::PBRRegClass.contains(*R) && !SavedRegs.test(*R))
         FreeBRegCSRs.push_back(*R);
-    if (NumBRegs > FreeBRegCSRs.size())
+    if (NumBRegs.Max > FreeBRegCSRs.size())
       reportFatalUsageError(
-          "function '" + MF.getName() + "' keeps " + Twine(NumBRegs) +
+          "function '" + MF.getName() + "' keeps " + Twine(NumBRegs.Max) +
           " branch register(s) live across calls, but only " +
           Twine(FreeBRegCSRs.size()) +
           " callee-saved branch register(s) are available");
-    for (MCPhysReg Reg : ArrayRef(FreeBRegCSRs).take_front(NumBRegs))
+    unsigned NumSaved =
+        std::min<unsigned>(NumBRegs.Bound, FreeBRegCSRs.size());
+    for (MCPhysReg Reg : ArrayRef(FreeBRegCSRs).take_front(NumSaved))
       SavedRegs.set(Reg);
+    // Setup hoisting must not count on these to keep more B-registers live
+    // at once; they are there so the late allocator has room to spare.
+    MF.getInfo<RISCVMachineFunctionInfo>()->setSpareBranchRegSaves(
+        NumSaved - NumBRegs.Max);
   }
   // Unconditionally spill RA and FP only if the function uses a frame
   // pointer.
