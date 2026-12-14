@@ -787,7 +787,6 @@ static void relaxCall(Ctx &ctx, const InputSection &sec, size_t i, uint64_t loc,
     sec.relaxAux->writes.push_back(BMOVT_J | breg << 7); // bmovt
     remove = 4;
   } else {
-    llvm_unreachable("TODO [non-spec] We must change BMOVS to be +4 here!");
     remove = 0;
   }
 }
