@@ -12,12 +12,14 @@
 
 #include "RISCVInstPrinter.h"
 #include "RISCVBaseInfo.h"
+#include "llvm/BinaryFormat/ELF.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCInst.h"
 #include "llvm/MC/MCInstPrinter.h"
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/MCSymbol.h"
+#include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/ErrorHandling.h"
 using namespace llvm;
@@ -101,6 +103,16 @@ void RISCVInstPrinter::printOperand(const MCInst *MI, unsigned OpNo,
   }
 
   assert(MO.isExpr() && "Unknown operand kind in printOperand");
+  // [Non-Spec] The AUIPC of a call: MCAsmInfo leaves %call_plt out (for
+  // `call foo`), but `auipc t1, foo` would not assemble.
+  const auto *SE = dyn_cast<MCSpecifierExpr>(MO.getExpr());
+  if (MI->getOpcode() == RISCV::AUIPC && SE &&
+      SE->getSpecifier() == ELF::R_RISCV_CALL_PLT) {
+    O << "%call_plt(";
+    MAI.printExpr(O, *SE->getSubExpr());
+    O << ')';
+    return;
+  }
   MAI.printExpr(O, *MO.getExpr());
 }
 

@@ -931,7 +931,9 @@ public:
     return RISCVAsmParser::classifySymbolRef(getImm(), VK) &&
            (VK == ELF::R_RISCV_PCREL_HI20 || VK == ELF::R_RISCV_GOT_HI20 ||
             VK == ELF::R_RISCV_TLS_GOT_HI20 || VK == ELF::R_RISCV_TLS_GD_HI20 ||
-            VK == ELF::R_RISCV_TLSDESC_HI20);
+            VK == ELF::R_RISCV_TLSDESC_HI20 ||
+            // [Non-Spec] a call: also patches the BMOVT after it
+            VK == ELF::R_RISCV_CALL_PLT);
   }
 
   bool isImmZero() const {

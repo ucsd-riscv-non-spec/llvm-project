@@ -777,13 +777,13 @@ let isBMOV = 1, hasSideEffects = 0 , mayLoad = 0, mayStore = 0 in {
 def BMOVS_J : RVInstJ<OPC_CUSTOM_0, (outs PBR:$rd), (ins simm21_lsb0_jal:$imm20),
 								"bmovs", "$rd, $imm20">, Sched<[WriteJal]>;
 def BMOVS_I : RVInstI<0b000, OPC_CUSTOM_2, (outs PBR:$rd), (ins GPR:$rs1, simm12:$imm12),
-								"bmovs", "$rd, $rs1, $imm12">;
+								"bmovsr", "$rd, $rs1, $imm12">;
 
 let Constraints = "$rd = $rd_src" in {
 def BMOVT_J : RVInstJ<OPC_CUSTOM_1, (outs PBR:$rd), (ins PBR:$rd_src, simm21_lsb0_jal:$imm20),
 								"bmovt", "$rd, $imm20">, Sched<[WriteJal]>;
 def BMOVT_I : RVInstI<0b001, OPC_CUSTOM_2, (outs PBR:$rd), (ins PBR:$rd_src, GPR:$rs1, simm12:$imm12),
-								"bmovt", "$rd, $rs1, $imm12">;
+								"bmovtr", "$rd, $rs1, $imm12">;
 }
 
 def BMOVC_BEQ : BMOVC_rri<0b000, "bmovc_beq">;
@@ -817,8 +817,8 @@ def PBAL : RVInstR<0b0000000, 0b000, OPC_CUSTOM_3, (outs), (ins GPR:$rd, PBR:$rs
 
 def : InstAlias<"pb $rs1",                (PBAL X0, PBR:$rs1, X0)>;
 def : InstAlias<"pbal $rs1, $rd",         (PBAL GPR:$rd, PBR:$rs1, X0)>;
-def : InstAlias<"bmovs $rd, $rs1",        (BMOVS_I PBR:$rd, GPR:$rs1, 0)>;
-def : InstAlias<"bmovt $rd, $rs1",        (BMOVT_I PBR:$rd, GPR:$rs1, 0)>;
+def : InstAlias<"bmovsr $rd, $rs1",       (BMOVS_I PBR:$rd, GPR:$rs1, 0)>;
+def : InstAlias<"bmovtr $rd, $rs1",       (BMOVT_I PBR:$rd, GPR:$rs1, 0)>;
 def : InstAlias<"bmovc_loop $rd, $imm12", (BMOVC_LOOP PBR:$rd, X0, simm12:$imm12)>;
 def : InstAlias<"bmovc_loop $rd, $rs",    (BMOVC_LOOP PBR:$rd, GPR:$rs, 0)>;
 
