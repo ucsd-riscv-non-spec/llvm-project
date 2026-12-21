@@ -6,6 +6,8 @@ What the Non-Spec compiler flags do, when to change them, and what to watch for.
 - the queue depth is 63 (3.1, 3.3);
 - the sha caveat (1.4), the gem5 recipe (6.3) and a new section on known issues (10).
 
+The pipelining survey, `-riscv-ns-swp-survey` (2.8), was added the same day, on top of `a1073bf94e6f`.
+
 The other files in `ns-docs/` hold the design and measurements behind the newer options. This guide links to them and does not repeat them. The original example outputs in sections 2–5 came from the `llc-dev` build at `302081b0c246` and have not been regenerated for the newer defaults.
 
 ---
@@ -31,6 +33,7 @@ The other files in `ns-docs/` hold the design and measurements behind the newer 
 | `-riscv-ns-swp-max-loop-size=N` | 256 | 2.7 |
 | `-riscv-ns-swp-max-prologue-size=N` | 512 | 2.7 |
 | `-riscv-ns-swp-max-function-branches=N` | 32 | 2.7 |
+| `-riscv-ns-swp-survey=<file>` | off (analysis only) | 2.8 |
 | `-riscv-ns-disable-ir-loop-fission` | IR fission on | 3.1 |
 | `-disable-loop-fission-decomposed-branch` | machine fission on | 3.2 |
 | `-loop-fission-queue-depth=N` | 63 (max 63) | 3.3 |
@@ -45,7 +48,7 @@ The other files in `ns-docs/` hold the design and measurements behind the newer 
 | `-riscv-ns-disable-branch-reg-hints` | hints on | 5.8 |
 | `-mtune=pbtb-o3` (a Clang option, not `-mllvm`) | generic tuning | [9](#9-tuning-for-the-gem5-core) |
 
-Everything is on by default except the three `-riscv-ns-swp-*` extensions (`speculative`, `shift-recurrences`, `toggles`), which are opt-in.
+Everything is on by default except the three `-riscv-ns-swp-*` extensions (`speculative`, `shift-recurrences`, `toggles`), which are opt-in, and the survey (`-riscv-ns-swp-survey`), which only writes a report.
 
 ### 1.2 Passing the flags
 
@@ -97,6 +100,7 @@ The order matters:
 | `-pass-remarks=riscv-branch-condition-pipelining` | Each pipelined loop and its distance. Without `-g`, the location prints as `<unknown>:0:0`. |
 | `-pass-remarks-missed=riscv-branch-condition-pipelining` | Branch-budget rejections and reasons annotated requests were blocked. |
 | `-pass-remarks-analysis=riscv-branch-condition-pipelining` | Annotated settings, their origin, force and distance reductions. |
+| `-riscv-ns-swp-survey=<file>` | Every reason each loop and each branch in it is not pipelined, not just the first, as if the opt-in extensions were on (2.8). Works in release builds. |
 | `-debug-only=<name>` | Why each loop or setup was taken or skipped. The names are in 1.3. Needs an assertion build such as `llc-dev`. |
 | `-stats` | The counters below. Also needs an assertion build. |
 | `-stop-after=<name>` | The IR or MIR right after one pass. |
@@ -313,6 +317,23 @@ Examples on `clamp_below`: `max-slice-size=1` gives `cannot compute ahead`, `max
 **Be careful raising `-riscv-ns-swp-max-function-branches`.** There are 32 B-registers. The B-register allocator runs after frame finalization and cannot spill or copy one B-register into another. When a function uses more B-registers than can be assigned, the hoisting pass places the most frequently run branches first and moves the later branches' `bmovs` less far. Watch `Number of BMOVS hoisted less far to keep enough B-registers free` in `-stats`.
 
 If the allocator still runs out, the compile stops with an error that names the function (from `riscv-prune-branch-reg-saves`). It no longer crashes in the printer or in operand lowering.
+
+### 2.8 `-riscv-ns-swp-survey=<file>`
+
+- **Default:** off. The option is analysis only: the pass's decisions and the generated code are the same with or without it (checked on all 779 MiBench objects).
+- **What it does:** appends to `<file>` one record per function with loops, one per loop and one per conditional branch in a loop. Each loop and branch record lists **every** reason it would not be pipelined, not just the first one the pass stops at. They are evaluated as if `-riscv-ns-swp-speculative`, `-riscv-ns-swp-shift-recurrences` and `-riscv-ns-swp-toggles` were on. Each loop record also says what the pass did in this compile (`status=`).
+- **Use it** to find out what really blocks a loop, or to count blockers across a program. For example, without `-riscv-ns-swp-speculative`, remarks report "trip count is not computable" for a list walk. The survey also shows `ld-chase` and `rec-chase` for its condition, and `fn-branch-budget` if the function is too large.
+- **Pass `-g`** (`-gline-tables-only` is enough) so the records carry file, line and column for matching profiles. Delete the file before a new build, since it is only ever appended to. Parallel compiles can share it.
+- [swp-survey.md](swp-survey.md) has the record format, every tag, how it was checked, and what it found on MiBench.
+
+`count_key` (`for (; p; p = p->next) c += p->key == k;`, from `ns-branch-condition-pipelining-survey.ll`):
+
+```
+F	survey.c	count_key	7
+L	survey.c	count_key	loop	-	0	0	depth=1,no-tc,size=12,status=rejected
+B	survey.c	count_key	loop	-	0	0	ld-chase,rec-chase,recld-chase,slice=3
+B	survey.c	count_key	loop	-	0	0	latch,ld-chase,rec-chase,recld-chase,slice=2
+```
 
 ---
 
@@ -569,6 +590,8 @@ Run with `-pass-remarks=riscv-branch-condition-pipelining -debug-only=riscv-bran
 | `loop body cannot be pipelined` | A call, `alloca`, EH pad, or similar, and no flag helps. Or IR fission already split the loop: check `-debug-only=riscv-ir-loop-fission`. |
 | `not an innermost loop exiting at its latch` | No flag helps. |
 | missed remark about branch registers | `-riscv-ns-swp-max-function-branches` (see the warning in 2.7) |
+
+The message is only the first reason the pass found. To see every reason for the loop at once, use the survey (2.8).
 
 If the stalled `pb` only selects a value, compare the optimized IR and assembly
 with [branchless select](branchless-select.md) enabled and explicitly disabled.

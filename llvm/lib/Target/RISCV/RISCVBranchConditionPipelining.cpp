@@ -65,6 +65,12 @@
 // conditions read nothing else is also pipelined in place, even if it has a
 // trip count. Its latch stays a counted exit.
 //
+// With -riscv-ns-swp-survey=<file>, the pass also appends to <file> every
+// reason each loop, and each conditional branch in it, would not be
+// pipelined, not only the first one it stops at, as if the opt-in features
+// above were on. The survey only reads the IR, so the output does not change.
+// ns-docs/swp-survey.md describes the records.
+//
 // The queue operations are the llvm.riscv.ns.cond.* intrinsics. Instruction
 // selection turns them into PseudoNSQ* instructions, which RISCVExpandPseudo
 // assigns a branch register.
@@ -98,17 +104,21 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
+#include "llvm/IR/Module.h"
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Support/CheckedArithmetic.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
 #include "llvm/Transforms/Utils/ValueMapper.h"
 #include <optional>
+#include <set>
+#include <string>
 
 using namespace llvm;
 using namespace llvm::PatternMatch;
@@ -168,6 +178,14 @@ static cl::opt<unsigned> SpeculativePipelineDistance(
     "riscv-ns-swp-speculative-distance", cl::Hidden, cl::init(4),
     cl::desc("Number of iterations ahead of its branch that a loop pipelined "
              "without a trip count computes a condition"));
+
+// A debugging and measurement aid: every reason a loop or branch is not
+// pipelined, not just the first one the pass stops at.
+static cl::opt<std::string> SurveyFile(
+    "riscv-ns-swp-survey", cl::Hidden, cl::init(""),
+    cl::desc("Append to this file, for every loop and every conditional "
+             "branch in it, all the reasons it would not be pipelined "
+             "(analysis only: the generated code does not change)"));
 
 STATISTIC(NumLoopsPipelined, "Number of loops whose conditions were pipelined");
 STATISTIC(NumBranchesPipelined, "Number of branches given a condition queue");
@@ -335,6 +353,19 @@ private:
                         bool Speculative, bool Force);
   void transformLoopInPlace(LoopPlan &P);
   void emitPush(IRBuilder<> &B, unsigned Queue, Value *Cond);
+
+  // The survey (-riscv-ns-swp-survey).
+  void surveyFunction(Function &F,
+                      const DenseMap<const Loop *, std::string> &Status,
+                      const SmallPtrSetImpl<const BranchInst *> &Pipelined);
+  void surveyLoop(Loop *L, unsigned FnBranches, StringRef Status,
+                  const SmallPtrSetImpl<const BranchInst *> &Pipelined,
+                  raw_ostream &OS);
+  void surveyRecurrence(LoopPlan &P, PHINode *Phi, std::set<std::string> &Tags,
+                        SmallVectorImpl<LoadInst *> &Loads);
+  std::string surveyLoad(LoopPlan &P, LoadInst *Load);
+  bool surveyAlwaysInBounds(const Loop &L, LoadInst *Load);
+  DenseMap<const PHINode *, std::string> SurveyRecKind;
 };
 
 } // end anonymous namespace
@@ -1568,9 +1599,517 @@ void RISCVBranchConditionPipelining::missed(Loop *L, StringRef Name,
   });
 }
 
+//===----------------------------------------------------------------------===//
+// The survey (-riscv-ns-swp-survey). For every loop and every conditional
+// branch in it, records all the reasons it would not be pipelined, evaluated
+// as if every opt-in feature (speculative, shift recurrences, toggles) were on
+// and no failed check stopped the analysis. It reads the IR and the analyses
+// only, so the pass's decisions and output are the same with or without it.
+// The records and tags are described in ns-docs/swp-survey.md.
+//===----------------------------------------------------------------------===//
+
+static std::string surveyLoc(const DebugLoc &Loc) {
+  if (!Loc)
+    return "-\t0\t0";
+  return (Loc->getFilename() + "\t" + Twine(Loc.getLine()) + "\t" +
+          Twine(Loc.getCol()))
+      .str();
+}
+
+static std::string surveyJoin(const std::set<std::string> &Tags) {
+  std::string S;
+  for (const std::string &T : Tags) {
+    if (!S.empty())
+      S += ',';
+    S += T;
+  }
+  return S.empty() ? "-" : S;
+}
+
+/// Whether \p V is computed in \p L from \p Phi, following operands through
+/// loads and phis of other blocks, but not through other header phis.
+static bool surveyDependsOn(const Loop &L, Value *V, const PHINode *Phi) {
+  SmallPtrSet<Value *, 16> Seen;
+  SmallVector<Value *, 16> Work{V};
+  while (!Work.empty()) {
+    auto *I = dyn_cast<Instruction>(Work.pop_back_val());
+    if (!I || !L.contains(I) || !Seen.insert(I).second)
+      continue;
+    if (I == Phi)
+      return true;
+    if (isa<PHINode>(I) && I->getParent() == L.getHeader())
+      continue;
+    append_range(Work, I->operands());
+  }
+  return false;
+}
+
+/// The header phis and the loads of \p L that \p V is computed from.
+static void surveySources(const Loop &L, Value *V,
+                          SmallPtrSetImpl<PHINode *> &Phis,
+                          SmallPtrSetImpl<LoadInst *> &Loads) {
+  SmallPtrSet<Value *, 16> Seen;
+  SmallVector<Value *, 16> Work{V};
+  while (!Work.empty()) {
+    auto *I = dyn_cast<Instruction>(Work.pop_back_val());
+    if (!I || !L.contains(I) || !Seen.insert(I).second)
+      continue;
+    if (auto *Phi = dyn_cast<PHINode>(I);
+        Phi && Phi->getParent() == L.getHeader()) {
+      Phis.insert(Phi);
+      continue;
+    }
+    if (auto *Ld = dyn_cast<LoadInst>(I))
+      Loads.insert(Ld);
+    append_range(Work, I->operands());
+  }
+}
+
+/// Whether \p Load reads inside one object for any value its address can take
+/// in any iteration, including iterations that never run: the object's size
+/// is known and the offset does not move with the loop's iterations.
+bool RISCVBranchConditionPipelining::surveyAlwaysInBounds(const Loop &L,
+                                                          LoadInst *Load) {
+  Value *Ptr = Load->getPointerOperand();
+  const Value *Obj = getUnderlyingObject(Ptr);
+  uint64_t ObjSize = 0;
+  if (auto *GV = dyn_cast<GlobalVariable>(Obj)) {
+    if (GV->getValueType()->isSized())
+      ObjSize = DL->getTypeAllocSize(GV->getValueType()).getKnownMinValue();
+  } else if (auto *AI = dyn_cast<AllocaInst>(Obj)) {
+    if (std::optional<TypeSize> S = AI->getAllocationSize(*DL);
+        S && !S->isScalable())
+      ObjSize = S->getFixedValue();
+  } else if (auto *Arg = dyn_cast<Argument>(Obj)) {
+    ObjSize = Arg->getDereferenceableBytes();
+  }
+  if (!ObjSize || !SE->isSCEVable(Ptr->getType()))
+    return false;
+  const SCEV *Off = SE->getMinusSCEV(SE->getSCEV(Ptr),
+                                     SE->getSCEV(const_cast<Value *>(Obj)));
+  if (isa<SCEVCouldNotCompute>(Off) ||
+      SCEVExprContains(Off,
+                       [](const SCEV *S) { return isa<SCEVAddRecExpr>(S); }))
+    return false;
+  ConstantRange R = SE->getSignedRange(Off);
+  TypeSize Size = DL->getTypeStoreSize(Load->getType());
+  if (R.isFullSet() || Size.isScalable() || R.getBitWidth() > 64)
+    return false;
+  int64_t Lo = R.getSignedMin().getSExtValue();
+  int64_t Hi = R.getSignedMax().getSExtValue();
+  return Lo >= 0 && Hi <= int64_t(ObjSize) - int64_t(Size.getFixedValue());
+}
+
+/// Classifies a header phi that is not an induction variable by how its next
+/// value is computed, adds the tags to \p Tags and its loads to \p Loads.
+void RISCVBranchConditionPipelining::surveyRecurrence(
+    LoopPlan &P, PHINode *Phi, std::set<std::string> &Tags,
+    SmallVectorImpl<LoadInst *> &Loads) {
+  if (Phi->getNumIncomingValues() != 2) {
+    SurveyRecKind[Phi] = "rec-multi-entry";
+    Tags.insert("rec-multi-entry");
+    return;
+  }
+  bool Conditional = false, NonClonable = false, Unsafe = false,
+       Coupled = false, Chase = false;
+  SmallPtrSet<Value *, 16> Seen;
+  SmallVector<Value *, 16> Work{Phi->getIncomingValueForBlock(P.Latch)};
+  while (!Work.empty()) {
+    auto *I = dyn_cast<Instruction>(Work.pop_back_val());
+    if (!I || !P.L->contains(I) || !Seen.insert(I).second)
+      continue;
+    if (auto *PN = dyn_cast<PHINode>(I)) {
+      if (PN->getParent() == P.Header) {
+        if (PN != Phi && !findInductionVar(P, PN))
+          Coupled = true;
+        continue;
+      }
+      // The next value depends on the path taken through the iteration.
+      Conditional = true;
+      append_range(Work, PN->incoming_values());
+      continue;
+    }
+    if (!isClonableIntoCondition(*I, false)) {
+      NonClonable = true;
+      continue;
+    }
+    if (auto *Ld = dyn_cast<LoadInst>(I)) {
+      Loads.push_back(Ld);
+      if (surveyDependsOn(*P.L, Ld->getPointerOperand(), Phi))
+        Chase = true;
+    } else if (!isSafeToSpeculativelyExecute(I)) {
+      Unsafe = true;
+    }
+    append_range(Work, I->operands());
+  }
+  std::string Kind = NonClonable       ? "rec-blocked"
+                     : Chase           ? "rec-chase"
+                     : !Loads.empty()  ? "rec-load"
+                                       : "rec-pure";
+  SurveyRecKind[Phi] = Kind;
+  Tags.insert(Kind);
+  if (Conditional)
+    Tags.insert("rec-conditional");
+  if (Coupled)
+    Tags.insert("rec-coupled");
+  if (Unsafe)
+    Tags.insert("rec-unsafe-op");
+}
+
+/// What it would take to compute \p Load for an iteration that never runs.
+std::string RISCVBranchConditionPipelining::surveyLoad(LoopPlan &P,
+                                                       LoadInst *Load) {
+  Value *Ptr = Load->getPointerOperand();
+  if (P.L->isLoopInvariant(Ptr) ||
+      (SE->isSCEVable(Ptr->getType()) &&
+       SE->isLoopInvariant(SE->getSCEV(Ptr), P.L)))
+    return "ld-invariant";
+  if (surveyAlwaysInBounds(*P.L, Load))
+    return "ld-inbounds";
+  SmallPtrSet<PHINode *, 4> Phis;
+  SmallPtrSet<LoadInst *, 4> Loads;
+  surveySources(*P.L, Ptr, Phis, Loads);
+  for (PHINode *Phi : Phis)
+    if (SurveyRecKind.lookup(Phi) == "rec-chase")
+      return "ld-chase";
+  if (SE->isSCEVable(Ptr->getType()))
+    if (auto *AR = dyn_cast<SCEVAddRecExpr>(SE->getSCEV(Ptr));
+        AR && AR->getLoop() == P.L)
+      return "ld-affine";
+  if (!Loads.empty())
+    return "ld-indirect";
+  for (PHINode *Phi : Phis)
+    if (SurveyRecKind.count(Phi))
+      return "ld-recurrence";
+  return "ld-other";
+}
+
+void RISCVBranchConditionPipelining::surveyLoop(
+    Loop *L, unsigned FnBranches, StringRef Status,
+    const SmallPtrSetImpl<const BranchInst *> &Pipelined, raw_ostream &OS) {
+  Function &F = *L->getHeader()->getParent();
+  std::string Prefix = (F.getParent()->getSourceFileName() + "\t" +
+                        F.getName() + "\t" + loopName(*L))
+                           .str();
+  std::set<std::string> T;
+  auto Tag = [&](const Twine &S) { T.insert(S.str()); };
+  auto EmitLoop = [&]() {
+    OS << "L\t" << Prefix << "\t" << surveyLoc(L->getStartLoc()) << "\t"
+       << surveyJoin(T) << "\n";
+  };
+  // A loop the analysis cannot go into still gets a line per branch of its
+  // own blocks (not its subloops'), so profiles can be matched to it.
+  auto EmitLoopAndOwnBranches = [&]() {
+    EmitLoop();
+    for (BasicBlock *BB : L->blocks()) {
+      if (LI->getLoopFor(BB) != L)
+        continue;
+      auto *Br = dyn_cast<BranchInst>(BB->getTerminator());
+      if (!Br || !Br->isConditional() ||
+          Br->getSuccessor(0) == Br->getSuccessor(1))
+        continue;
+      OS << "B\t" << Prefix << "\t" << surveyLoc(Br->getDebugLoc())
+         << "\tunanalyzed" << (BB == L->getLoopLatch() ? ",latch" : "")
+         << "\n";
+    }
+  };
+  Tag("status=" + Status);
+  Tag("depth=" + Twine(L->getLoopDepth()));
+
+  LoopPlan P;
+  P.Settings = {true,          false,        PipelineDistance,
+                SpeculativePipelineDistance, true, true,
+                true,          MaxSliceSize, MaxLoopSize,
+                MaxPrologueSize};
+  P.L = L;
+  P.Preheader = L->getLoopPreheader();
+  P.Header = L->getHeader();
+  P.Latch = L->getLoopLatch();
+  if (!L->isInnermost())
+    Tag("not-innermost");
+  if (!L->isLoopSimplifyForm() || !P.Latch || !P.Preheader) {
+    Tag("not-simplified");
+    return EmitLoopAndOwnBranches();
+  }
+  if (!L->isLoopExiting(P.Latch)) {
+    Tag("latch-not-exiting");
+    return EmitLoopAndOwnBranches();
+  }
+  if (!L->isInnermost())
+    return EmitLoopAndOwnBranches();
+
+  BasicBlock *LatchExit = nullptr;
+  for (BasicBlock *S : successors(P.Latch))
+    if (!L->contains(S))
+      LatchExit = S;
+  unsigned Early = 0, EarlySame = 0, Unreachable = 0;
+  SmallVector<BasicBlock *, 4> Exiting;
+  L->getExitingBlocks(Exiting);
+  for (BasicBlock *BB : Exiting) {
+    if (BB == P.Latch)
+      continue;
+    for (BasicBlock *S : successors(BB)) {
+      if (L->contains(S))
+        continue;
+      if (S->phis().empty() &&
+          isa<UnreachableInst>(S->getFirstNonPHIOrDbgOrLifetime())) {
+        ++Unreachable;
+        continue;
+      }
+      ++Early;
+      EarlySame += S == LatchExit;
+    }
+  }
+  if (Early)
+    Tag("early-exits=" + Twine(Early));
+  if (Early && EarlySame == Early)
+    Tag("early-exits-same-dest");
+  if (Unreachable)
+    Tag("unreachable-exits");
+  auto *LatchBr = dyn_cast<BranchInst>(P.Latch->getTerminator());
+  if (!LatchBr || !LatchBr->isConditional())
+    Tag("latch-not-cond-br");
+  if (!isa<BranchInst>(P.Preheader->getTerminator()))
+    Tag("preheader-not-br");
+
+  LoopBlocksRPO RPOT(L);
+  RPOT.perform(LI);
+  P.Blocks.assign(RPOT.begin(), RPOT.end());
+  unsigned Size = 0, Stores = 0;
+  for (BasicBlock *BB : P.Blocks) {
+    if (BB->isEHPad() || BB->hasAddressTaken())
+      Tag("eh-or-address-taken");
+    if (isa<SwitchInst>(BB->getTerminator()))
+      Tag("switch");
+    for (Instruction &I : *BB) {
+      if (I.isDebugOrPseudoInst())
+        continue;
+      ++Size;
+      if (I.getType()->isTokenTy())
+        Tag("token");
+      if (I.isTerminator() && !isa<BranchInst>(I) && !isa<SwitchInst>(I))
+        Tag(Twine("terminator:") + I.getOpcodeName());
+      if (isa<AllocaInst>(I))
+        Tag("alloca");
+      if (auto *CB = dyn_cast<CallBase>(&I)) {
+        auto *II = dyn_cast<IntrinsicInst>(CB);
+        if (II && (II->getIntrinsicID() == Intrinsic::riscv_ns_cond_init ||
+                   II->getIntrinsicID() == Intrinsic::riscv_ns_cond_push ||
+                   II->getIntrinsicID() == Intrinsic::riscv_ns_cond_pop)) {
+          Tag("uses-queue");
+          continue;
+        }
+        if (!II || II->isConvergent() || II->cannotDuplicate()) {
+          if (const Function *Callee = CB->getCalledFunction())
+            Tag("call:" + Callee->getName());
+          else
+            Tag("call:indirect");
+          continue;
+        }
+        if (II->isLifetimeStartOrEnd()) {
+          Tag("lifetime");
+          continue;
+        }
+        if (isa<DbgInfoIntrinsic>(II) || II->isAssumeLikeIntrinsic())
+          continue;
+        if (!II->doesNotAccessMemory() || II->mayHaveSideEffects())
+          Tag("intrinsic:" + II->getCalledFunction()->getName());
+        continue;
+      }
+      if (auto *St = dyn_cast<StoreInst>(&I)) {
+        ++Stores;
+        if (!St->isSimple())
+          Tag("volatile-store");
+        continue;
+      }
+      if (auto *Ld = dyn_cast<LoadInst>(&I)) {
+        if (!Ld->isSimple())
+          Tag("volatile-load");
+        continue;
+      }
+      if (I.mayReadOrWriteMemory() || I.mayHaveSideEffects())
+        Tag(Twine("side-effect:") + I.getOpcodeName());
+    }
+  }
+  Tag("size=" + Twine(Size));
+  if (Size > MaxLoopSize)
+    Tag("loop-too-large");
+  if (Stores)
+    Tag("stores=" + Twine(Stores));
+  DenseMap<BasicBlock *, unsigned> Order;
+  for (auto [Idx, BB] : enumerate(P.Blocks))
+    Order[BB] = Idx;
+  for (BasicBlock *BB : P.Blocks)
+    for (BasicBlock *Succ : successors(BB))
+      if (L->contains(Succ) && Succ != P.Header && Order[Succ] <= Order[BB])
+        Tag("irreducible");
+
+  const SCEV *BTC = SE->getExitCount(L, P.Latch);
+  bool Counted = !isa<SCEVCouldNotCompute>(BTC) &&
+                 BTC->getType()->isIntegerTy() &&
+                 BTC->getType()->getIntegerBitWidth() <= XLenTy->getBitWidth();
+  if (Counted) {
+    P.TripCount = SE->getAddExpr(SE->getNoopOrZeroExtend(BTC, XLenTy),
+                                 SE->getOne(XLenTy));
+    SCEVExpander Expander(*SE, *DL, "swp");
+    Tag(Expander.isSafeToExpandAt(P.TripCount, P.Preheader->getTerminator())
+            ? "tc"
+            : "tc-not-expandable");
+  } else {
+    Tag("no-tc");
+    P.Speculative = true;
+  }
+  unsigned D = std::min<unsigned>(
+      Counted ? PipelineDistance : SpeculativePipelineDistance, MaxDistance);
+  if (unsigned MaxTC = SE->getSmallConstantMaxTripCount(L); MaxTC && MaxTC <= D)
+    Tag("short-trip");
+  unsigned Added = 3;
+  for (BasicBlock *BB : P.Blocks)
+    if (BB->getTerminator()->getNumSuccessors() > 0)
+      ++Added;
+  if (FnBranches + Added > MaxFunctionBranches)
+    Tag("fn-branch-budget");
+
+  // Classify every header phi that is not an induction variable first: a
+  // load's class depends on the recurrence its address comes from.
+  SurveyRecKind.clear();
+  DenseMap<const PHINode *, SmallVector<LoadInst *, 4>> RecLoads;
+  DenseMap<const PHINode *, std::set<std::string>> RecTags;
+  for (PHINode &Phi : P.Header->phis())
+    if (!findInductionVar(P, &Phi))
+      surveyRecurrence(P, &Phi, RecTags[&Phi], RecLoads[&Phi]);
+  EmitLoop();
+
+  for (BasicBlock *BB : P.Blocks) {
+    auto *Br = dyn_cast<BranchInst>(BB->getTerminator());
+    if (!Br || !Br->isConditional() ||
+        Br->getSuccessor(0) == Br->getSuccessor(1))
+      continue;
+    std::set<std::string> BT;
+    auto BTag = [&](const Twine &S) { BT.insert(S.str()); };
+    if (BB == P.Latch)
+      BTag(Counted ? "latch-counted" : "latch");
+    else if (any_of(successors(BB),
+                    [&](BasicBlock *S) { return !L->contains(S); }))
+      BTag("exiting");
+    if (!DT->dominates(BB, P.Latch))
+      BTag("not-every-iteration");
+    if (Pipelined.contains(Br))
+      BTag("pipelined");
+
+    SmallPtrSet<Instruction *, 16> InSlice;
+    SmallVector<Instruction *, 16> Work;
+    SmallVector<LoadInst *, 4> Loads;
+    SmallPtrSet<const PHINode *, 4> Recs;
+    bool Toggle = false, UsesIV = false;
+    auto Visit = [&](Value *V) {
+      auto *I = dyn_cast<Instruction>(V);
+      if (!I || !L->contains(I) || InSlice.contains(I))
+        return;
+      if (auto *Phi = dyn_cast<PHINode>(I)) {
+        if (Phi->getParent() != P.Header) {
+          BTag("merge-phi");
+          InSlice.insert(I);
+          Work.push_back(I);
+          return;
+        }
+        if (std::optional<unsigned> IV = findInductionVar(P, Phi)) {
+          UsesIV = true;
+          if (P.IVs[*IV].isShift())
+            BTag("iv-shift");
+          if (P.IVs[*IV].isToggle()) {
+            BTag("iv-toggle");
+            Toggle = true;
+          }
+          return;
+        }
+        if (Recs.insert(Phi).second)
+          for (const std::string &RT : RecTags[Phi])
+            BT.insert(RT);
+        return;
+      }
+      if (!isClonableIntoCondition(*I, false)) {
+        BTag(isa<CallBase>(I) ? Twine("nonclonable:call")
+                              : Twine("nonclonable:") + I->getOpcodeName());
+        return;
+      }
+      if (auto *Ld = dyn_cast<LoadInst>(I))
+        Loads.push_back(Ld);
+      else if (!isSafeToSpeculativelyExecute(I))
+        BTag(Twine("unsafe-op:") + I->getOpcodeName());
+      InSlice.insert(I);
+      Work.push_back(I);
+    };
+    Visit(Br->getCondition());
+    while (!Work.empty()) {
+      Instruction *I = Work.pop_back_val();
+      if (auto *PN = dyn_cast<PHINode>(I))
+        for (Value *Op : PN->incoming_values())
+          Visit(Op);
+      else
+        for (Value *Op : I->operands())
+          Visit(Op);
+    }
+    BTag("slice=" + Twine(InSlice.size()));
+    if (InSlice.size() > MaxSliceSize)
+      BTag("slice-too-large");
+    if (InSlice.empty() && Recs.empty() && !Toggle)
+      BTag(UsesIV ? "cond-is-iv" : "cond-invariant");
+
+    PipelinedBranch PB;
+    PB.Br = Br;
+    for (LoadInst *Ld : Loads) {
+      BTag(surveyLoad(P, Ld));
+      PB.Slice.push_back(Ld);
+    }
+    for (const PHINode *Phi : Recs)
+      for (LoadInst *Ld : RecLoads[Phi]) {
+        BTag("recld" + surveyLoad(P, Ld).substr(2)); // e.g. recld-chase
+        PB.Slice.push_back(Ld);
+      }
+    if (!PB.Slice.empty()) {
+      unsigned Safe = findSafeDistance(P, PB, D);
+      if (!Safe)
+        BTag("store-clobber");
+      else if (Safe < D)
+        BTag("distance-reduced");
+    }
+    OS << "B\t" << Prefix << "\t" << surveyLoc(Br->getDebugLoc()) << "\t"
+       << surveyJoin(BT) << "\n";
+  }
+}
+
+void RISCVBranchConditionPipelining::surveyFunction(
+    Function &F, const DenseMap<const Loop *, std::string> &Status,
+    const SmallPtrSetImpl<const BranchInst *> &Pipelined) {
+  if (LI->empty())
+    return;
+  std::string Out;
+  raw_string_ostream OS(Out);
+  unsigned FnBranches = estimateBranchRegisters(F);
+  OS << "F\t" << F.getParent()->getSourceFileName() << "\t" << F.getName()
+     << "\t" << FnBranches << "\n";
+  for (Loop *L : LI->getLoopsInPreorder()) {
+    auto It = Status.find(L);
+    StringRef LoopStatus =
+        It == Status.end() ? StringRef("unknown") : StringRef(It->second);
+    surveyLoop(L, FnBranches, LoopStatus, Pipelined, OS);
+  }
+  OS.flush();
+  std::error_code EC;
+  raw_fd_ostream File(SurveyFile, EC, sys::fs::OF_Append);
+  if (EC)
+    report_fatal_error(Twine("cannot open the survey file: ") + EC.message());
+  // One write per function, so parallel compiles do not interleave lines.
+  File.SetUnbuffered();
+  File << Out;
+}
+
 bool RISCVBranchConditionPipelining::runOnFunction(Function &F) {
   if (!RISCVNS::validateLoopOptions(F))
     return false;
+  const bool Survey = !SurveyFile.empty();
+  DenseMap<const Loop *, std::string> SurveyStatus;
 
   // Only SelectionDAG knows how to select the queue intrinsics.
   auto &TM = getAnalysis<TargetPassConfig>().getTM<RISCVTargetMachine>();
@@ -1600,8 +2139,11 @@ bool RISCVBranchConditionPipelining::runOnFunction(Function &F) {
   for (Loop *L : LI->getLoopsInPreorder()) {
     auto Options = RISCVNS::parseLoopOptions(L->getLoopID(),
                                              *L->getHeader()->getTerminator());
-    if (!Options)
+    if (!Options) {
+      if (Survey)
+        SurveyStatus[L] = "invalid-options";
       continue;
+    }
     const RISCVNS::SWPSettings Settings = Options->resolveSWP(
         {true, false, PipelineDistance, SpeculativePipelineDistance,
          EnableSpeculativePipelining, EnableShiftRecurrences, EnableToggles,
@@ -1656,6 +2198,8 @@ bool RISCVBranchConditionPipelining::runOnFunction(Function &F) {
     if (!Blocked.empty()) {
       if (Annotated)
         missed(L, "RequestBlocked", Blocked);
+      if (Survey)
+        SurveyStatus[L] = ("blocked:" + Blocked).str();
       continue;
     }
     if (Annotated && Settings.Force)
@@ -1672,6 +2216,8 @@ bool RISCVBranchConditionPipelining::runOnFunction(Function &F) {
     if (!P) {
       if (Annotated)
         missed(L, "RequestBlocked", FailureReason);
+      if (Survey)
+        SurveyStatus[L] = "rejected";
       continue;
     }
 
@@ -1685,6 +2231,8 @@ bool RISCVBranchConditionPipelining::runOnFunction(Function &F) {
       missed(L, "TooManyBranches",
              "function branch budget: the function could run out of branch "
              "registers");
+      if (Survey)
+        SurveyStatus[L] = "fn-branch-budget";
       continue;
     }
     Branches += Added;
@@ -1709,7 +2257,16 @@ bool RISCVBranchConditionPipelining::runOnFunction(Function &F) {
           << ", force=" << ore::NV("Force", Settings.Force);
       return R;
     });
+    if (Survey)
+      SurveyStatus[L] = P->Speculative ? "pipelined-inplace" : "pipelined";
     Plans.push_back(std::move(*P));
+  }
+  if (Survey) {
+    SmallPtrSet<const BranchInst *, 16> Pipelined;
+    for (const LoopPlan &P : Plans)
+      for (const PipelinedBranch &PB : P.Branches)
+        Pipelined.insert(PB.Br);
+    surveyFunction(F, SurveyStatus, Pipelined);
   }
   if (Plans.empty())
     return false;
