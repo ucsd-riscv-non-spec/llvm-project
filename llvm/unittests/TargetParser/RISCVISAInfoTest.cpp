@@ -1145,6 +1145,7 @@ R"(All available -march extensions for RISC-V
     xmipscbop            1.0
     xmipscmov            1.0
     xmipslsp             1.0
+    xnspload             1.0
     xsfcease             1.0
     xsfmm128t            0.6
     xsfmm16t             0.6

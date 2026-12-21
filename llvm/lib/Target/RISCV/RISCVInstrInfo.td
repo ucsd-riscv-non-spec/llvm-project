@@ -822,6 +822,8 @@ def : InstAlias<"bmovtr $rd, $rs1",       (BMOVT_I PBR:$rd, GPR:$rs1, 0)>;
 def : InstAlias<"bmovc_loop $rd, $imm12", (BMOVC_LOOP PBR:$rd, X0, simm12:$imm12)>;
 def : InstAlias<"bmovc_loop $rd, $rs",    (BMOVC_LOOP PBR:$rd, GPR:$rs, 0)>;
 
+// The predicated loads (l*.p, Xnspload) are in RISCVInstrInfoXnspload.td.
+
 let IsSignExtendingOpW = 1 in {
 def LB  : Load_ri<0b000, "lb">, Sched<[WriteLDB, ReadMemBase]>;
 def LH  : Load_ri<0b001, "lh">, Sched<[WriteLDH, ReadMemBase]>;
@@ -2483,6 +2485,9 @@ include "RISCVInstrInfoXqccmp.td"
 include "RISCVInstrInfoXMips.td"
 include "RISCVInstrInfoXRivos.td"
 include "RISCVInstrInfoXAndes.td"
+
+// [Non-Spec] predicated loads; the other non-spec instructions are above.
+include "RISCVInstrInfoXnspload.td"
 
 //===----------------------------------------------------------------------===//
 // Global ISel

@@ -1,0 +1,163 @@
+# Xnspload (non-spec predicated loads): which words the disassembler accepts.
+# rs2 = x0 and funct3 = 111 are reserved, ld.p and lwu.p are RV64 only, and
+# nothing decodes without the feature. Decoded instructions go to stdout and
+# warnings to stderr, so each stream is checked on its own.
+#
+# RUN: llvm-mc -disassemble -triple=riscv64 -mattr=+xnspload %s 2>/dev/null \
+# RUN:     | FileCheck %s --check-prefixes=CHECK,RV64
+# RUN: llvm-mc -disassemble -triple=riscv32 -mattr=+xnspload %s 2>/dev/null \
+# RUN:     | FileCheck %s --check-prefixes=CHECK
+# RUN: llvm-mc -disassemble -triple=riscv64 -mattr=+xnspload %s 2>&1 >/dev/null \
+# RUN:     | FileCheck %s --check-prefixes=ERR
+# RUN: llvm-mc -disassemble -triple=riscv32 -mattr=+xnspload %s 2>&1 >/dev/null \
+# RUN:     | FileCheck %s --check-prefixes=ERR,ERR32
+# RUN: llvm-mc -disassemble -triple=riscv64 %s 2>&1 >/dev/null \
+# RUN:     | FileCheck %s --check-prefixes=NOFEAT
+
+
+# lb.p
+# CHECK: lb.p a2, 5(a0), a1
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x06 0xb5 0x0a
+
+# lb.p with rs2 = x0: reserved
+# ERR: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x06 0x05 0x0a
+
+# lh.p
+# CHECK: lh.p a2, 10(a0), a1
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x16 0xb5 0x0a
+
+# lh.p with rs2 = x0: reserved
+# ERR: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x16 0x05 0x0a
+
+# lw.p
+# CHECK: lw.p a2, 20(a0), a1
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x26 0xb5 0x0a
+
+# lw.p with rs2 = x0: reserved
+# ERR: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x26 0x05 0x0a
+
+# ld.p
+# RV64: ld.p a2, 40(a0), a1
+# ERR32: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x36 0xb5 0x0a
+
+# ld.p with rs2 = x0: reserved
+# ERR: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x36 0x05 0x0a
+
+# lbu.p
+# CHECK: lbu.p a2, 5(a0), a1
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x46 0xb5 0x0a
+
+# lbu.p with rs2 = x0: reserved
+# ERR: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x46 0x05 0x0a
+
+# lhu.p
+# CHECK: lhu.p a2, 10(a0), a1
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x56 0xb5 0x0a
+
+# lhu.p with rs2 = x0: reserved
+# ERR: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x56 0x05 0x0a
+
+# lwu.p
+# RV64: lwu.p a2, 20(a0), a1
+# ERR32: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x66 0xb5 0x0a
+
+# lwu.p with rs2 = x0: reserved
+# ERR: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x66 0x05 0x0a
+
+# funct3 = 111, rs2 = a1: reserved
+# ERR: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x76 0xb5 0x0a
+
+# funct3 = 111, rs2 = zero: reserved
+# ERR: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x76 0x05 0x0a
+
+# lb.p, largest offset
+# CHECK: lb.p a2, 127(s1), a0
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x86 0xa4 0xfe
+
+# lh.p, largest offset
+# CHECK: lh.p a2, 254(s1), a0
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x96 0xa4 0xfe
+
+# lw.p, largest offset
+# CHECK: lw.p a2, 508(s1), a0
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0xa6 0xa4 0xfe
+
+# ld.p, largest offset
+# RV64: ld.p a2, 1016(s1), a0
+# ERR32: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0xb6 0xa4 0xfe
+
+# lbu.p, largest offset
+# CHECK: lbu.p a2, 127(s1), a0
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0xc6 0xa4 0xfe
+
+# lhu.p, largest offset
+# CHECK: lhu.p a2, 254(s1), a0
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0xd6 0xa4 0xfe
+
+# lwu.p, largest offset
+# RV64: lwu.p a2, 508(s1), a0
+# ERR32: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0xe6 0xa4 0xfe
+
+# ld: rs1 = x0
+# RV64: ld.p t0, 0(zero), t3
+# ERR32: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0xeb 0x32 0xc0 0x01
+
+# ld: rd = x0, rs2 = rs1
+# RV64: ld.nz zero, 0(a1)
+# ERR32: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0xb0 0xb5 0x00
+
+# ld: the chase step, rs2 = rs1 = rd
+# RV64: ld.nz a2, 16(a2)
+# ERR32: :[[@LINE+2]]:1: warning: invalid instruction encoding
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x36 0xc6 0x04
+
+# lhu: rs2 = rs1, largest offset
+# CHECK: lhu.nz a2, 254(a2)
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x56 0xc6 0xfe
+
+# lb: rs2 = rs1, byte
+# CHECK: lb.nz a0, 0(a1)
+# NOFEAT: :[[@LINE+1]]:1: warning: invalid instruction encoding
+0x6b 0x85 0xb5 0x00

@@ -838,11 +838,17 @@ public:
 
   bool isUImm7Lsb000() const { return isUImmShifted<4, 3>(); }
 
+  bool isUImm8Lsb0() const { return isUImmShifted<7, 1>(); }
+
   bool isUImm8Lsb00() const { return isUImmShifted<6, 2>(); }
 
   bool isUImm8Lsb000() const { return isUImmShifted<5, 3>(); }
 
+  bool isUImm9Lsb00() const { return isUImmShifted<7, 2>(); }
+
   bool isUImm9Lsb000() const { return isUImmShifted<6, 3>(); }
+
+  bool isUImm10Lsb000() const { return isUImmShifted<7, 3>(); }
 
   bool isUImm14Lsb00() const { return isUImmShifted<12, 2>(); }
 
@@ -1531,6 +1537,10 @@ bool RISCVAsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &Opcode,
     return generateImmOutOfRangeError(
         Operands, ErrorInfo, 0, (1 << 7) - 4,
         "immediate must be a multiple of 4 bytes in the range");
+  case Match_InvalidUImm8Lsb0:
+    return generateImmOutOfRangeError(
+        Operands, ErrorInfo, 0, (1 << 8) - 2,
+        "immediate must be a multiple of 2 bytes in the range");
   case Match_InvalidUImm8Lsb00:
     return generateImmOutOfRangeError(
         Operands, ErrorInfo, 0, (1 << 8) - 4,
@@ -1546,9 +1556,17 @@ bool RISCVAsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &Opcode,
     return generateImmOutOfRangeError(
         Operands, ErrorInfo, -(1 << 8), (1 << 8) - 2,
         "immediate must be a multiple of 2 bytes in the range");
+  case Match_InvalidUImm9Lsb00:
+    return generateImmOutOfRangeError(
+        Operands, ErrorInfo, 0, (1 << 9) - 4,
+        "immediate must be a multiple of 4 bytes in the range");
   case Match_InvalidUImm9Lsb000:
     return generateImmOutOfRangeError(
         Operands, ErrorInfo, 0, (1 << 9) - 8,
+        "immediate must be a multiple of 8 bytes in the range");
+  case Match_InvalidUImm10Lsb000:
+    return generateImmOutOfRangeError(
+        Operands, ErrorInfo, 0, (1 << 10) - 8,
         "immediate must be a multiple of 8 bytes in the range");
   case Match_InvalidSImm10:
     return generateImmOutOfRangeError(Operands, ErrorInfo, -(1 << 9),

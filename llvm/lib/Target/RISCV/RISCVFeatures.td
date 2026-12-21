@@ -1642,6 +1642,17 @@ def HasVendorXAndesVDot
       AssemblerPredicate<(all_of FeatureVendorXAndesVDot),
                          "'XAndesVDot' (Andes Vector Dot Product Extension)">;
 
+// [Non-Spec] Extension(s)
+
+// Predicated loads l{b,h,w,d,bu,hu,wu}.p (major opcode 0x6B). Only the pb
+// (ns-*) toolchains enable it; the vanilla and nsb baselines never do.
+def FeatureVendorXnspload
+    : RISCVExtension<1, 0, "Non-Spec Predicated Loads">;
+def HasVendorXnspload
+    : Predicate<"Subtarget->hasVendorXnspload()">,
+      AssemblerPredicate<(all_of FeatureVendorXnspload),
+                         "'Xnspload' (Non-Spec Predicated Loads)">;
+
 //===----------------------------------------------------------------------===//
 // LLVM specific features and extensions
 //===----------------------------------------------------------------------===//

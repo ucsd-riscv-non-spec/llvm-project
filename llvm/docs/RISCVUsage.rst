@@ -531,6 +531,9 @@ The current vendor extensions supported are:
 ``XAndesVDot``
   LLVM implements `version 5.0.0 of the Andes Vector Dot Product Extension specification <https://github.com/andestech/andes-v5-isa/releases/download/ast-v5_4_0-release/AndeStar_V5_ISA_Spec_UM165-v1.5.08-20250317.pdf>`__ by Andes Technology. All instructions are prefixed with `nds.` as described in the specification.
 
+``Xnspload``
+  [Non-Spec] Predicated loads for the non-spec (pb) toolchains: ``l{b,h,w,d,bu,hu,wu}.p rd, off(rs1), rs2`` load only when ``rs2`` is nonzero and otherwise write 0 without accessing memory; ``l*.nz rd, off(rs1)`` is the form with ``rs2 = rs1``. They use the reserved major opcode 0x6B. See ``ns-docs/predicated-loads.md``.
+
 Experimental C Intrinsics
 =========================
 

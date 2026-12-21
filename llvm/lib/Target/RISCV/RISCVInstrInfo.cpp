@@ -2901,6 +2901,9 @@ bool RISCVInstrInfo::verifyInstruction(const MachineInstr &MI,
         case RISCVOp::OPERAND_UIMM7_LSB000:
           Ok = isShiftedUInt<4, 3>(Imm);
           break;
+        case RISCVOp::OPERAND_UIMM8_LSB0:
+          Ok = isShiftedUInt<7, 1>(Imm);
+          break;
         case RISCVOp::OPERAND_UIMM8_LSB00:
           Ok = isShiftedUInt<6, 2>(Imm);
           break;
@@ -2910,8 +2913,14 @@ bool RISCVInstrInfo::verifyInstruction(const MachineInstr &MI,
         case RISCVOp::OPERAND_UIMM8_GE32:
           Ok = isUInt<8>(Imm) && Imm >= 32;
           break;
+        case RISCVOp::OPERAND_UIMM9_LSB00:
+          Ok = isShiftedUInt<7, 2>(Imm);
+          break;
         case RISCVOp::OPERAND_UIMM9_LSB000:
           Ok = isShiftedUInt<6, 3>(Imm);
+          break;
+        case RISCVOp::OPERAND_UIMM10_LSB000:
+          Ok = isShiftedUInt<7, 3>(Imm);
           break;
         case RISCVOp::OPERAND_SIMM10_LSB0000_NONZERO:
           Ok = isShiftedInt<6, 4>(Imm) && (Imm != 0);
