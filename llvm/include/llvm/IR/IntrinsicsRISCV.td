@@ -1925,6 +1925,22 @@ let TargetPrefix = "riscv" in {
                                IntrHasSideEffects]>;
 } // TargetPrefix = "riscv"
 
+// Non-Spec predicated loads (Xnspload)
+//===----------------------------------------------------------------------===//
+let TargetPrefix = "riscv" in {
+  // T @llvm.riscv.ns.pred.load.<T>.<iN>(ptr p, iN pred)
+  // If pred != 0, the same as `load T, ptr p`. Otherwise it returns 0 without
+  // accessing memory, so it cannot fault: the load runs only when pred says
+  // it may. T is i8, i16, i32, iXLen or ptr; iN is at most XLen bits wide.
+  // An `align` attribute on p gives the load's alignment (default: T's ABI
+  // alignment). Needs the xnspload feature; selected to l{b,h,w,d,bu,hu,wu}.p.
+  // It must not be marked speculatable: with pred != 0 it faults as a load.
+  def int_riscv_ns_pred_load
+      : DefaultAttrsIntrinsic<[llvm_any_ty], [llvm_ptr_ty, llvm_anyint_ty],
+                              [IntrReadMem, IntrArgMemOnly,
+                               NoCapture<ArgIndex<0>>]>;
+} // TargetPrefix = "riscv"
+
 // Vendor extensions
 //===----------------------------------------------------------------------===//
 include "llvm/IR/IntrinsicsRISCVXTHead.td"

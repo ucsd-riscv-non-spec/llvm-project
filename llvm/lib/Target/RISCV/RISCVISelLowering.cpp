@@ -1800,6 +1800,19 @@ bool RISCVTargetLowering::getTgtMemIntrinsic(IntrinsicInfo &Info,
   switch (Intrinsic) {
   default:
     return false;
+  case Intrinsic::riscv_ns_pred_load: {
+    // [Non-Spec] When it runs at all, a predicated load reads its result type
+    // from its pointer. Describing it as that load gives it a memory operand,
+    // which alias analysis and scheduling use.
+    Type *Ty = I.getType();
+    Info.opc = ISD::INTRINSIC_W_CHAIN;
+    Info.memVT = getValueType(DL, Ty);
+    Info.ptrVal = I.getArgOperand(0);
+    Info.offset = 0;
+    Info.align = I.getParamAlign(0).value_or(DL.getABITypeAlign(Ty));
+    Info.flags |= MachineMemOperand::MOLoad;
+    return true;
+  }
   case Intrinsic::riscv_masked_atomicrmw_xchg_i32:
   case Intrinsic::riscv_masked_atomicrmw_add_i32:
   case Intrinsic::riscv_masked_atomicrmw_sub_i32:
@@ -19760,6 +19773,99 @@ static SDValue lowerNSCondQueueIntrinsic(SDNode *N, SelectionDAG &DAG,
                      RHS, DAG.getTargetConstant(CC, DL, XLenVT));
 }
 
+/// [Non-Spec] Turn llvm.riscv.ns.pred.load into NS_PRED_LOAD (sign-extending)
+/// or NS_PRED_LOADU (zero-extending). Both have an XLen result and the
+/// intrinsic's memory operand; a narrower result type is truncated from it.
+/// This runs before type legalization, so i8, i16 and i32 results need no
+/// promotion of their own, and the extension the users want can be chosen
+/// here. RISCVInstrInfoXnspload.td selects the nodes to l*.p.
+static SDValue lowerNSPredLoadIntrinsic(SDNode *N,
+                                        TargetLowering::DAGCombinerInfo &DCI,
+                                        const RISCVSubtarget &Subtarget) {
+  SelectionDAG &DAG = DCI.DAG;
+  auto *MemN = cast<MemIntrinsicSDNode>(N);
+  SDLoc DL(N);
+  MVT XLenVT = Subtarget.getXLenVT();
+  EVT VT = N->getValueType(0);
+  // Operands: (chain, int_id, ptr, pred)
+  SDValue Chain = N->getOperand(0);
+  SDValue Ptr = N->getOperand(2);
+  SDValue Pred = N->getOperand(3);
+
+  if (!Subtarget.hasVendorXnspload())
+    reportFatalUsageError("llvm.riscv.ns.pred.load needs the xnspload feature");
+  if (VT != MVT::i8 && VT != MVT::i16 && VT != MVT::i32 && VT != XLenVT)
+    reportFatalUsageError("llvm.riscv.ns.pred.load: the result must be i8, "
+                          "i16, i32, an XLen integer or a pointer");
+  if (Pred.getValueSizeInBits() > XLenVT.getSizeInBits())
+    reportFatalUsageError("llvm.riscv.ns.pred.load: the predicate must not "
+                          "be wider than XLen");
+
+  // A constant predicate decides now: 0 is a load that does nothing, and
+  // anything else is an ordinary load.
+  if (auto *C = dyn_cast<ConstantSDNode>(Pred)) {
+    if (C->isZero())
+      return DCI.CombineTo(N, DAG.getConstant(0, DL, VT), Chain);
+    SDValue Load = DAG.getLoad(VT, DL, Chain, Ptr, MemN->getMemOperand());
+    return DCI.CombineTo(N, Load, Load.getValue(1));
+  }
+
+  // The predicate is the whole register, so a narrower one is zero-extended.
+  Pred = DAG.getZExtOrTrunc(Pred, DL, XLenVT);
+
+  // A full-width load has no extension (ld.p, or lw.p on RV32). A narrower one
+  // picks what a base load with no extension asked of it would (lbu for
+  // bytes, lh and lw otherwise), unless every user of the value asks for the
+  // other one.
+  bool ZeroExt = false;
+  if (VT != XLenVT) {
+    bool AllZExt = true, AllSExt = true;
+    for (const SDUse &U : N->uses()) {
+      if (U.getResNo() != 0)
+        continue;
+      AllZExt &= U.getUser()->getOpcode() == ISD::ZERO_EXTEND;
+      AllSExt &= U.getUser()->getOpcode() == ISD::SIGN_EXTEND;
+    }
+    ZeroExt = AllZExt || (VT == MVT::i8 && !AllSExt);
+  }
+
+  unsigned Opc = ZeroExt ? RISCVISD::NS_PRED_LOADU : RISCVISD::NS_PRED_LOAD;
+  SDValue Load =
+      DAG.getMemIntrinsicNode(Opc, DL, DAG.getVTList(XLenVT, MVT::Other),
+                              {Chain, Ptr, Pred}, VT, MemN->getMemOperand());
+  SDValue Val = Load;
+  if (VT != XLenVT)
+    Val = DAG.getNode(ISD::TRUNCATE, DL, VT, Load);
+  return DCI.CombineTo(N, Val, Load.getValue(1));
+}
+
+/// [Non-Spec] NS_PRED_LOAD / NS_PRED_LOADU whose predicate became a constant
+/// only after lowerNSPredLoadIntrinsic ran (e.g. it is the result of another
+/// predicated load that folded): fold it the same way. 0 loads nothing, and
+/// anything else is an ordinary load with the node's extension.
+static SDValue combineNSPredLoad(SDNode *N,
+                                 TargetLowering::DAGCombinerInfo &DCI) {
+  // Operands: (chain, ptr, pred)
+  auto *C = dyn_cast<ConstantSDNode>(N->getOperand(2));
+  if (!C)
+    return SDValue();
+  SelectionDAG &DAG = DCI.DAG;
+  SDLoc DL(N);
+  EVT VT = N->getValueType(0);
+  SDValue Chain = N->getOperand(0);
+  if (C->isZero())
+    return DCI.CombineTo(N, DAG.getConstant(0, DL, VT), Chain);
+  auto *MemN = cast<MemSDNode>(N);
+  EVT MemVT = MemN->getMemoryVT();
+  ISD::LoadExtType Ext = MemVT == VT ? ISD::NON_EXTLOAD
+                         : N->getOpcode() == RISCVISD::NS_PRED_LOADU
+                             ? ISD::ZEXTLOAD
+                             : ISD::SEXTLOAD;
+  SDValue Load = DAG.getExtLoad(Ext, DL, VT, Chain, N->getOperand(1), MemVT,
+                                MemN->getMemOperand());
+  return DCI.CombineTo(N, Load, Load.getValue(1));
+}
+
 SDValue RISCVTargetLowering::PerformDAGCombine(SDNode *N,
                                                DAGCombinerInfo &DCI) const {
   SelectionDAG &DAG = DCI.DAG;
@@ -19783,6 +19889,9 @@ SDValue RISCVTargetLowering::PerformDAGCombine(SDNode *N,
   switch (N->getOpcode()) {
   default:
     break;
+  case RISCVISD::NS_PRED_LOAD:
+  case RISCVISD::NS_PRED_LOADU:
+    return combineNSPredLoad(N, DCI);
   case ISD::BRCOND: {
     // SelectionDAGBuilder inverts a branch whose true successor is the layout
     // successor, so the intrinsic can show up as (xor dec, 1), which the
@@ -20779,6 +20888,8 @@ SDValue RISCVTargetLowering::PerformDAGCombine(SDNode *N,
     case Intrinsic::riscv_ns_cond_init:
     case Intrinsic::riscv_ns_cond_push:
       return lowerNSCondQueueIntrinsic(N, DAG, Subtarget);
+    case Intrinsic::riscv_ns_pred_load:
+      return lowerNSPredLoadIntrinsic(N, DCI, Subtarget);
     case Intrinsic::riscv_vcpop:
     case Intrinsic::riscv_vcpop_mask:
     case Intrinsic::riscv_vfirst:
@@ -21123,6 +21234,14 @@ void RISCVTargetLowering::computeKnownBitsForTargetNode(const SDValue Op,
   Known.resetAll();
   switch (Opc) {
   default: break;
+  case RISCVISD::NS_PRED_LOADU: {
+    // [Non-Spec] lbu.p/lhu.p/lwu.p: zero-extended, and 0 when the predicate
+    // is off.
+    unsigned MemBits = cast<MemSDNode>(Op)->getMemoryVT().getSizeInBits();
+    if (MemBits < BitWidth)
+      Known.Zero.setBitsFrom(MemBits);
+    break;
+  }
   case RISCVISD::SELECT_CC: {
     Known = DAG.computeKnownBits(Op.getOperand(4), Depth + 1);
     // If we don't know any bits, early out.
@@ -21259,6 +21378,12 @@ unsigned RISCVTargetLowering::ComputeNumSignBitsForTargetNode(
   switch (Op.getOpcode()) {
   default:
     break;
+  case RISCVISD::NS_PRED_LOAD: {
+    // [Non-Spec] lb.p/lh.p/lw.p: sign-extended, and 0 when the predicate is
+    // off. (ld.p has no extension: one sign bit.)
+    unsigned MemBits = cast<MemSDNode>(Op)->getMemoryVT().getSizeInBits();
+    return Op.getScalarValueSizeInBits() - MemBits + 1;
+  }
   case RISCVISD::SELECT_CC: {
     unsigned Tmp =
         DAG.ComputeNumSignBits(Op.getOperand(3), DemandedElts, Depth + 1);

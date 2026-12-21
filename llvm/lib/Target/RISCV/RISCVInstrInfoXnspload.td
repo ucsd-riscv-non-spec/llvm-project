@@ -160,3 +160,56 @@ def : InstAlias<"lwu.nz $rd, ${imm}(${rs1})",
 def : InstAlias<"ld.nz $rd, ${imm}(${rs1})",
                 (LD_P GPR:$rd, GPRNoX0:$rs1, uimm10_lsb000:$imm, GPRNoX0:$rs1)>;
 }
+
+//===----------------------------------------------------------------------===//
+// Selection.
+//===----------------------------------------------------------------------===//
+
+// llvm.riscv.ns.pred.load becomes one of these nodes in RISCVISelLowering.cpp
+// (lowerNSPredLoadIntrinsic): (ptr, pred) -> XLen, with the loaded type as
+// the memory VT. NS_PRED_LOAD sign-extends it, NS_PRED_LOADU zero-extends it.
+def SDT_RISCVNSPredLoad : SDTypeProfile<1, 2, [SDTCisVT<0, XLenVT>,
+                                               SDTCisVT<1, XLenVT>,
+                                               SDTCisVT<2, XLenVT>]>;
+def riscv_ns_pred_load : RVSDNode<"NS_PRED_LOAD", SDT_RISCVNSPredLoad,
+                                  [SDNPHasChain, SDNPMayLoad, SDNPMemOperand]>;
+def riscv_ns_pred_loadu : RVSDNode<"NS_PRED_LOADU", SDT_RISCVNSPredLoad,
+                                   [SDNPHasChain, SDNPMayLoad, SDNPMemOperand]>;
+
+// One of the nodes, with the given memory VT.
+class NSPredLoadFrag<SDPatternOperator Op, string MemVT>
+    : PatFrag<(ops node:$ptr, node:$pred), (Op node:$ptr, node:$pred), [{
+  return cast<MemSDNode>(N)->getMemoryVT() == MVT::}] # MemVT # [{;
+}]>;
+
+def ns_pred_load_i8   : NSPredLoadFrag<riscv_ns_pred_load, "i8">;
+def ns_pred_load_i16  : NSPredLoadFrag<riscv_ns_pred_load, "i16">;
+def ns_pred_load_i32  : NSPredLoadFrag<riscv_ns_pred_load, "i32">;
+def ns_pred_load_i64  : NSPredLoadFrag<riscv_ns_pred_load, "i64">;
+def ns_pred_loadu_i8  : NSPredLoadFrag<riscv_ns_pred_loadu, "i8">;
+def ns_pred_loadu_i16 : NSPredLoadFrag<riscv_ns_pred_loadu, "i16">;
+def ns_pred_loadu_i32 : NSPredLoadFrag<riscv_ns_pred_loadu, "i32">;
+
+// A constant offset that fits the width's scaled field is folded in; any other
+// address is computed into the base register (offset 0). When the predicate
+// is the base itself, the register allocator gives both the same register and
+// the result prints as l*.nz.
+multiclass NSPredLoadPat<PatFrag LoadOp, Instruction Inst, DAGOperand Off> {
+  def : Pat<(XLenVT (LoadOp (XLenVT GPR:$rs1), (XLenVT GPRNoX0:$pred))),
+            (Inst GPR:$rs1, 0, GPRNoX0:$pred)>;
+  def : Pat<(XLenVT (LoadOp (add_like (XLenVT GPR:$rs1), Off:$off),
+                            (XLenVT GPRNoX0:$pred))),
+            (Inst GPR:$rs1, Off:$off, GPRNoX0:$pred)>;
+}
+
+let Predicates = [HasVendorXnspload] in {
+defm : NSPredLoadPat<ns_pred_load_i8, LB_P, uimm7>;
+defm : NSPredLoadPat<ns_pred_load_i16, LH_P, uimm8_lsb0>;
+defm : NSPredLoadPat<ns_pred_load_i32, LW_P, uimm9_lsb00>;
+defm : NSPredLoadPat<ns_pred_loadu_i8, LBU_P, uimm7>;
+defm : NSPredLoadPat<ns_pred_loadu_i16, LHU_P, uimm8_lsb0>;
+}
+let Predicates = [HasVendorXnspload, IsRV64] in {
+defm : NSPredLoadPat<ns_pred_load_i64, LD_P, uimm10_lsb000>;
+defm : NSPredLoadPat<ns_pred_loadu_i32, LWU_P, uimm9_lsb00>;
+}

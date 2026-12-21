@@ -3,9 +3,11 @@
 A load that does nothing when its predicate register is zero. It lets branch condition pipelining compute the conditions of later iterations ahead of time even when they depend on a load, such as a pointer chase `p = p->next`, which today stops pipelining. Only the pb toolchains (the workspace's `ns-*` configurations) get it; the vanilla and nsb baselines never do.
 
 **Status (2026-12-21):**
-- **Done:** the assembler, disassembler and printer (the MC layer), with tests.
-- **Next:** an IR intrinsic and its instruction selection, then the use in pipelining.
-- **So far nothing generates these instructions;** they can only be written in assembly.
+- **Done:**
+  - the assembler, disassembler and printer (the MC layer, section 2);
+  - an IR intrinsic, `llvm.riscv.ns.pred.load`, and its instruction selection (section 6).
+- **Next:** the use in branch condition pipelining.
+- **So far no pass generates the intrinsic.** The instructions come only from assembly or from IR that calls it.
 
 gem5 implements them (O3 CPU) since `1ed42ea424` on `jv-pbtb`.
 
@@ -104,7 +106,7 @@ Notes for whoever changes them:
 - **Scheduling:** the base loads' `WriteLDB/H/W/D` and `ReadMemBase`. Every scheduling model already defines them, so none changed. The predicate read has no `ReadAdvance` of its own.
 - **`IsSignExtendingOpW`** is set on the same widths as for the base loads (`lb.p`, `lh.p`, `lw.p`, `lbu.p`, `lhu.p`). A predicated-off load writes 0, which is sign-extended too.
 
-## 5. Tests
+## 5. Tests (MC)
 
 | Test | Checks |
 |---|---|
@@ -123,3 +125,67 @@ How the MC layer was checked (2026-12-21, on `d40979f6d6bf`):
 - **Only the arch attribute changes:** building the same programs with `-march=rv64gc_xnspload` changes nothing but `.riscv.attributes`, since nothing generates the instructions yet.
 
 **When editing `RISCVInstrInfoXnspload.td` in an existing build directory, re-run CMake once** (`ninja rebuild_cache`). LLVM lists each target's `.td` inputs from a glob taken at configure time. Until CMake runs again, edits to a new `.td` file do not trigger TableGen; a fresh configure picks it up.
+
+## 6. The intrinsic
+
+```
+T @llvm.riscv.ns.pred.load.<T>.<iN>(ptr p, iN pred)
+```
+
+- **What it does:** if `pred != 0`, the same as `load T, ptr p`. Otherwise it returns 0 without accessing memory.
+- **`T`** is `i8`, `i16`, `i32`, an XLen integer or `ptr`.
+- **`iN`** is at most XLen bits wide. A narrower predicate is zero-extended, since the instruction tests the whole register.
+- **Alignment:** an `align` attribute on `p` gives the load's alignment; otherwise it is `T`'s ABI alignment.
+- **Attributes:** it reads only memory through `p` (`IntrReadMem`, `IntrArgMemOnly`), and it is deliberately **not** `speculatable`: with the predicate set it can fault like the load it replaces. So the IR optimizers treat it like a load:
+  - they CSE identical calls when no store intervenes;
+  - they keep a store it may read;
+  - LICM hoists it only where it would have run anyway, never out of a conditional block.
+
+  `ns-pred-load-opt.ll` checks each of these.
+- **Errors** (`LLVM ERROR`, exit code 1, no crash): without `xnspload`, for another result type (or `i64` on RV32), or for a predicate wider than XLen. There is no fallback: an ordinary load in its place could fault where the predicated one may not.
+
+### 6.1 How it is selected
+
+| Step | Where |
+|---|---|
+| A memory operand: the load of `T` from `p`, with the alignment above. Alias analysis and scheduling see a load | `RISCVTargetLowering::getTgtMemIntrinsic` |
+| The DAG combine `lowerNSPredLoadIntrinsic`, before type legalization, turns the call into `RISCVISD::NS_PRED_LOAD` (sign-extending) or `NS_PRED_LOADU` (zero-extending). Each has an XLen result, the memory type of `T`, and a truncate back to `T` | `RISCVISelLowering.cpp`, next to the `ns.cond` lowering |
+| Known bits (`NS_PRED_LOADU`: zero above the memory type) and sign bits (`NS_PRED_LOAD`). Users' `sext`/`zext`/compares then need no extra instructions, as with base loads | `computeKnownBitsForTargetNode`, `ComputeNumSignBitsForTargetNode` |
+| The patterns: a constant offset that fits the width's field is folded in; any other address is computed into the base register | `RISCVInstrInfoXnspload.td`, "Selection" |
+
+The combine also makes two choices:
+- **The extension:**
+  - a full-width result has none (`ld.p`, or `lw.p` on RV32);
+  - otherwise it is what LLVM picks for a base load whose extension doesn't matter (`lbu` for bytes, `lh`/`lw` otherwise);
+  - unless every user of the value is a `zext` (`lhu.p`, `lwu.p`) or every user a `sext` (`lb.p`).
+- **Constant predicates:** a constant 0 becomes the value 0, with no load. Any other constant becomes an ordinary load.
+  `combineNSPredLoad` does the same for a node whose predicate becomes constant only later, such as a chase step from
+  a pointer that another predicated load has just folded to NULL.
+
+**The `.nz` form needs nothing special.** When the predicate is the base pointer itself (`ptrtoint p`, which is a no-op in the DAG), the base and the predicate are one virtual register, and the instruction prints as `ld.nz`.
+
+**Machine passes:**
+- **Offset folding:** the passes that fold offsets or `%lo` into loads (`RISCVMergeBaseOffset`, `RISCVFoldMemOffset`, `canFoldIntoAddrMode`, `RISCVMakeCompressible`) list the base opcodes explicitly, so they leave these instructions alone, as they must: the offset field is unsigned and scaled.
+- **Memory operands:** `getMemOperandWithOffsetWidth` declines them (it expects 3 operands), which is conservative.
+- **GlobalISel** is not supported; RISC-V uses SelectionDAG by default, also at `-O0`.
+
+### 6.2 Tests (IR)
+
+| Test | Checks |
+|---|---|
+| `CodeGen/RISCV/ns-pred-load.ll` | RV64:<br>• every width and extension at offset 0, the largest offset, one size past it, misaligned and negative;<br>• `ptr` results and the `.nz` chase step;<br>• the default extensions under compares, and mixed users;<br>• `i1` and `i32` predicates; constant predicates, also ones that become constant late;<br>• global and stack bases; store ordering;<br>• a run-ahead list walk (two `ld.nz` in the preheader, one per iteration) |
+| `CodeGen/RISCV/ns-pred-load-rv32.ll` | RV32: `lw.p`/`lw.nz` at full width; `lhu.p`, `lb.p` |
+| `CodeGen/RISCV/ns-pred-load-isel.ll` | the memory operand (size; alignment from `align`), the `gprnox0` predicate, one register for the `.nz` form; at `-O2` and `-O0` |
+| `CodeGen/RISCV/ns-pred-load-errors.ll` | the three errors |
+| `CodeGen/RISCV/ns-pred-load-opt.ll` | LICM, EarlyCSE and DSE, as above |
+
+How the IR layer was checked (2026-12-21):
+- **Lit:** `CodeGen/RISCV` + `MC/RISCV` fail the same 1,714 tests by name as before.
+- **Nothing changes without the intrinsic:** MiBench, musl and compiler-rt were built with and without `xnspload`. Every object and archive member is byte-identical to the build before this change. With the feature on, only `.riscv.attributes` differs. In the executables, only data addresses move, from `__TIME__` strings.
+- **Mutations:** ten deliberate breakages, each caught by the tests above:
+  - the extension always signed; no known zero bits; no sign bits;
+  - a constant 0 becoming a real load; no late constant fold;
+  - a narrow predicate any-extended; `align` ignored;
+  - `ld.p` offsets in multiples of 4; the `lwu.p` pattern on the wrong width;
+  - the intrinsic `speculatable`.
+- **On gem5:** a test program whose predicated loads come from this selection (every width and extension, on and off with faulting bases, chase steps past a list's end, a run-ahead walk) gives the C reference's result in all 464 checks. gem5 committed exactly the predicted number of predicated loads (688) and of loads that were off (187).
