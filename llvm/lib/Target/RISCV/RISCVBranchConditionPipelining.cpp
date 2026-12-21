@@ -178,9 +178,10 @@ STATISTIC(NumToggleLoopsPipelined,
           "Number of loops with a trip count whose toggle conditions were "
           "pipelined in place");
 
-/// The FIFO of a branch register holds 63 conditions, and a pipelined
-/// branch's holds its distance plus the one pushed before it is popped.
-static constexpr unsigned MaxDistance = 62;
+/// The FIFO of a branch register holds RISCVNS::MaxQueueDepth conditions, and
+/// a pipelined branch's holds its distance plus the one pushed before it is
+/// popped.
+static constexpr unsigned MaxDistance = RISCVNS::MaxSWPDistance;
 
 namespace {
 

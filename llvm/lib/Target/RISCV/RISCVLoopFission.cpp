@@ -61,13 +61,13 @@ static cl::opt<bool> DisableLoopFissionDecomposedBranch(
     "disable-loop-fission-decomposed-branch", cl::Hidden,
     cl::desc("Disable " PASS_NAME), cl::init(false));
 
-// Optional queue-depth override; the paper assumes a 64-entry branch
-// outcome queue, so tiling must not exceed this bound.
+// Optional queue-depth override. Tiling must not exceed the hardware queue
+// (RISCVNS::MaxQueueDepth); larger values are clamped to it.
 static cl::opt<unsigned>
     LoopFissionQueueDepth("loop-fission-queue-depth", cl::Hidden,
                           cl::desc("Branch outcome queue depth used to "
                                    "bound fission tile size"),
-                          cl::init(64));
+                          cl::init(RISCVNS::MaxQueueDepth));
 
 STATISTIC(NumLoopsFissioned,
           "Number of loops split into compute/consume pairs");
@@ -418,7 +418,8 @@ bool RISCVLoopFissionDecomposedBranch::fissionLoop(
   if (Trip < 1)
     return Reject("the trip count is not a compile-time constant");
 
-  // The hardware queue holds 64 outcomes. A tile must not exceed it.
+  // The hardware queue holds RISCVNS::MaxQueueDepth outcomes. A tile must not
+  // exceed it.
   int64_t Depth = Settings.QueueDepth;
   if (Depth < 1)
     return Reject("queue depth is below 1");

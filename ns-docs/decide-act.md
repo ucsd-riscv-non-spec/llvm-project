@@ -20,7 +20,7 @@ for (i = 0; i < NUM_NODES; i++)
 both conditions wait on a load every iteration: 56% of dijkstra's pb stall cycles (the pb stall
 profile, gem5 `--pb_profile`). Condition pipelining gives up because the loop contains another loop
 (`enqueue`'s list walk, inlined) and a call (`malloc`); IR loop fission because the trip count (100)
-exceeds the condition queue (64), and for the call and stores (the passes' remarks say so).
+exceeds the condition queue (63), and for the call and stores (the passes' remarks say so).
 
 Splitting it by hand into a loop that only decides and one that acts took pb from 58.52M to 32.90M
 cycles and vanilla by only -1.4%: a pb-specific gain worth a pass.

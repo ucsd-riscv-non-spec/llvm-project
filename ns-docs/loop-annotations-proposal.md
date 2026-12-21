@@ -6,6 +6,10 @@ Originally written
 against `50c7eab35402`, 2026-11-13. Existing behavior and flags are described in
 [the optimization guide](optimization-guide.md).
 
+**Since 2026-12-20, the fission queue depth is at most 63, not 64.** The 64 below is the limit at the
+time of writing. A branch register's condition queue holds 63 outcomes, and a 64-deep fission tile
+gave wrong output in gem5. The current bounds are in [loop-annotations.md](loop-annotations.md).
+
 Add target-specific Clang loop hints that lower to `!llvm.loop` metadata. The
 RISC-V backend reads that metadata to enable or disable branch condition
 pipelining and either loop fission pass, and to override their tuning parameters

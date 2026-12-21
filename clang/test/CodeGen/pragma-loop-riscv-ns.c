@@ -33,7 +33,7 @@ void numeric_only(int *a, int n) {
 #pragma clang loop riscv_ns_swp_distance(62) riscv_ns_swp_speculative_distance(1)
 #pragma clang loop riscv_ns_swp_max_slice_size(2147483647)
 #pragma clang loop riscv_ns_swp_max_loop_size(1) riscv_ns_swp_max_prologue_size(1)
-#pragma clang loop riscv_ns_fission_queue_depth(64)
+#pragma clang loop riscv_ns_fission_queue_depth(63)
   do {
     a[n]++;
   } while (--n > 0);
@@ -116,7 +116,7 @@ void jam_inner(int *a, int n) {
 // CHECK-DAG: ![[MAXSLICE]] = !{!"llvm.loop.riscv.ns.swp.max_slice_size", i32 2147483647}
 // CHECK-DAG: ![[MINSIZE]] = !{!"llvm.loop.riscv.ns.swp.max_loop_size", i32 1}
 // CHECK-DAG: ![[MINPROLOGUE]] = !{!"llvm.loop.riscv.ns.swp.max_prologue_size", i32 1}
-// CHECK-DAG: ![[MAXDEPTH]] = !{!"llvm.loop.riscv.ns.fission.queue_depth", i32 64}
+// CHECK-DAG: ![[MAXDEPTH]] = !{!"llvm.loop.riscv.ns.fission.queue_depth", i32 63}
 // CHECK-DAG: ![[OUTER]] = distinct !{![[OUTER]], ![[OUTERDIST:[0-9]+]]}
 // CHECK-DAG: ![[OUTERDIST]] = !{!"llvm.loop.riscv.ns.swp.distance", i32 9}
 // CHECK-DAG: ![[INNER]] = distinct !{![[INNER]], ![[TOGGLE_OFF]]}

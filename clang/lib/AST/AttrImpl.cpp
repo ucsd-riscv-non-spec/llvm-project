@@ -19,11 +19,14 @@ using namespace clang;
 
 unsigned LoopHintAttr::getRISCVNSMaximum(OptionType Option) {
   switch (Option) {
+  // Must match RISCVNS::MaxSWPDistance and RISCVNS::MaxQueueDepth in
+  // llvm/lib/Target/RISCV/RISCVNSLoopOptions.h: a branch register's condition
+  // queue holds 63 outcomes.
   case RISCVNSSWPDistance:
   case RISCVNSSWPSpeculativeDistance:
     return 62;
   case RISCVNSFissionQueueDepth:
-    return 64;
+    return 63;
   case RISCVNSSWPMaxSliceSize:
   case RISCVNSSWPMaxLoopSize:
   case RISCVNSSWPMaxPrologueSize:

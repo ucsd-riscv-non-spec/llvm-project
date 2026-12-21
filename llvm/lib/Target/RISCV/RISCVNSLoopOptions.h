@@ -20,6 +20,16 @@ class MDNode;
 
 namespace RISCVNS {
 
+/// The condition FIFO of a branch register holds at most this many outcomes.
+/// The hardware keeps the FIFO in the same 64-bit field as a hardware loop's
+/// signed count, and a pop is an arithmetic shift, so the top bit cannot hold
+/// an outcome.
+constexpr unsigned MaxQueueDepth = 63;
+
+/// A pipelined branch's FIFO holds its distance plus the condition pushed
+/// before it is popped.
+constexpr unsigned MaxSWPDistance = MaxQueueDepth - 1;
+
 struct SWPSettings {
   bool Enable = true;
   bool Force = false;
@@ -36,7 +46,7 @@ struct SWPSettings {
 struct FissionSettings {
   bool Enable = true;
   bool Force = false;
-  unsigned QueueDepth = 64;
+  unsigned QueueDepth = MaxQueueDepth;
 };
 
 /// Only explicitly supplied properties have values. In particular, false is
