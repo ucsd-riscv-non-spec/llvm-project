@@ -6,7 +6,7 @@ What the Non-Spec compiler flags do, when to change them, and what to watch for.
 - the queue depth is 63 (3.1, 3.3);
 - the sha caveat (1.4), the gem5 recipe (6.3) and a new section on known issues (10).
 
-The pipelining survey, `-riscv-ns-swp-survey` (2.8), was added the same day, on top of `a1073bf94e6f`.
+The pipelining survey, `-riscv-ns-swp-survey` (2.8), was added the same day, on top of `a1073bf94e6f`. On 2026-12-21, speculative pipelining (2.3) and shift recurrences (2.5) became on by default; their flags are now `-riscv-ns-disable-swp-speculative` and `-riscv-ns-disable-swp-shift-recurrences`.
 
 The other files in `ns-docs/` hold the design and measurements behind the newer options. This guide links to them and does not repeat them. The original example outputs in sections 2–5 came from the `llc-dev` build at `302081b0c246` and have not been regenerated for the newer defaults.
 
@@ -25,9 +25,9 @@ The other files in `ns-docs/` hold the design and measurements behind the newer 
 | `-riscv-ns-branchless-select` | true | [8](#8-branchless-integer-selects) |
 | `-riscv-ns-disable-software-pipelining` | pipelining on | 2.1 |
 | `-riscv-ns-swp-distance=N` | 16 (max 62) | 2.2 |
-| `-riscv-ns-swp-speculative` | off | 2.3 |
+| `-riscv-ns-disable-swp-speculative` | speculative pipelining on | 2.3 |
 | `-riscv-ns-swp-speculative-distance=N` | 4 (max 62) | 2.4 |
-| `-riscv-ns-swp-shift-recurrences` | off | 2.5 |
+| `-riscv-ns-disable-swp-shift-recurrences` | shift recurrences on | 2.5 |
 | `-riscv-ns-swp-toggles` | off | 2.6 |
 | `-riscv-ns-swp-max-slice-size=N` | 16 | 2.7 |
 | `-riscv-ns-swp-max-loop-size=N` | 256 | 2.7 |
@@ -48,13 +48,13 @@ The other files in `ns-docs/` hold the design and measurements behind the newer 
 | `-riscv-ns-disable-branch-reg-hints` | hints on | 5.8 |
 | `-mtune=pbtb-o3` (a Clang option, not `-mllvm`) | generic tuning | [9](#9-tuning-for-the-gem5-core) |
 
-Everything is on by default except the three `-riscv-ns-swp-*` extensions (`speculative`, `shift-recurrences`, `toggles`), which are opt-in, and the survey (`-riscv-ns-swp-survey`), which only writes a report.
+Everything is on by default except `-riscv-ns-swp-toggles` (2.6), which is opt-in, and the survey (`-riscv-ns-swp-survey`), which only writes a report. The two feature disables of 2.3 and 2.5 only set the default: a loop's annotation can still turn the feature on for that loop ([loop annotations](loop-annotations.md)). The pass disables are compile-wide kill switches.
 
 ### 1.2 Passing the flags
 
 - All of them are hidden `cl::opt`s, so `llc --help-hidden` lists them.
 - With `llc`, pass them directly. With `clang`, pass each one through `-mllvm`:
-  `clang -O2 -mllvm -riscv-ns-swp-speculative -mllvm -riscv-ns-swp-speculative-distance=3 ...`
+  `clang -O2 -mllvm -riscv-ns-swp-toggles -mllvm -riscv-ns-swp-speculative-distance=3 ...`
 - **Version promotion runs during IR optimization.** Set its controls in Clang
   or `opt`; ordinary `llc` does not run that pipeline, and cannot undo promotion
   already present in its input. `riscv-ns-version-promote` is an `opt` pass name,
@@ -100,7 +100,7 @@ The order matters:
 | `-pass-remarks=riscv-branch-condition-pipelining` | Each pipelined loop and its distance. Without `-g`, the location prints as `<unknown>:0:0`. |
 | `-pass-remarks-missed=riscv-branch-condition-pipelining` | Branch-budget rejections and reasons annotated requests were blocked. |
 | `-pass-remarks-analysis=riscv-branch-condition-pipelining` | Annotated settings, their origin, force and distance reductions. |
-| `-riscv-ns-swp-survey=<file>` | Every reason each loop and each branch in it is not pipelined, not just the first, as if the opt-in extensions were on (2.8). Works in release builds. |
+| `-riscv-ns-swp-survey=<file>` | Every reason each loop and each branch in it is not pipelined, not just the first, as if speculative pipelining, shift recurrences and toggles were on (2.8). Works in release builds. |
 | `-debug-only=<name>` | Why each loop or setup was taken or skipped. The names are in 1.3. Needs an assertion build such as `llc-dev`. |
 | `-stats` | The counters below. Also needs an assertion build. |
 | `-stop-after=<name>` | The IR or MIR right after one pass. |
@@ -210,10 +210,11 @@ Loop for.body:
 - **Measured:** no sweep of this option for counted loops is recorded in `ns-docs`. 16 has not been tuned. The only sweep (2.4) was for loops without a trip count.
 - **Example:** `-riscv-ns-swp-distance=4` on `clamp_below` prints `4 iterations ahead`. `=100` prints `62 iterations ahead`.
 
-### 2.3 `-riscv-ns-swp-speculative`
+### 2.3 `-riscv-ns-disable-swp-speculative`
 
-- **Default:** off.
-- **With the flag,** a loop without a computable trip count (typically a `while`) is also pipelined, provided every instruction of its conditions is safe to run for an iteration that never happens. That rules out loads and any division that could trap. The cloned instructions drop flags such as `nsw`.
+- **Default:** speculative pipelining is on. It was opt-in, as `-riscv-ns-swp-speculative`, until 2026-12-21.
+- **The flag** turns it off for the compile. Like the loop annotation `riscv_ns_swp_speculative`, it only sets a default: an annotation on a loop wins.
+- **When it is on,** a loop without a computable trip count (typically a `while`) is also pipelined, provided every instruction of its conditions is safe to run for an iteration that never happens. That rules out loads and any division that could trap. The cloned instructions drop flags such as `nsw`.
 - The loop is rewritten in place (section 2). Its latch condition, which in a `while` is the loop's own test, can be pipelined too.
 - Its distance comes from 2.4.
 - **Example:**
@@ -228,22 +229,23 @@ Loop for.body:
   ```
 
   ```
-  default:                 trip count is not computable
-  -riscv-ns-swp-speculative:
-                           trip count is not computable, pipelining speculatively
+  default:                 trip count is not computable, pipelining speculatively
                            pipelining   br i1 %cmp, ... 4 iterations ahead
+  -riscv-ns-disable-swp-speculative:
+                           trip count is not computable
   ```
 
 - **Measured** (`swp-speculative.md` 5c):
   - On 192 generated while-loops, 36% fewer cycles than with the flag off and within 8% of vanilla, for 1.6% more instructions. All outputs matched vanilla.
   - In MiBench, only fft's `NumberOfBitsNeeded` changes on its own. It showed no speedup, because it runs rarely and only for a few iterations.
+  - **When it was made the default** (2026-12-21), with 2.5, in the workspace build (musl `f2fac71`, gem5 `d10b1e27dc`): see 2.5.
 - **It does not help** a loop whose condition loads, such as `while (*p)`: loads are always rejected.
 - For loops that shift a value each iteration, combine it with 2.5.
 
 ### 2.4 `-riscv-ns-swp-speculative-distance=N`
 
 - **Default:** 4. Values above 62 are cut to 62.
-- **This is the distance for every loop pipelined in place:** loops without a trip count (2.3) and toggle loops (2.6). It also sets the toggle loops' distance when `-riscv-ns-swp-speculative` is not given.
+- **This is the distance for every loop pipelined in place:** loops without a trip count (2.3) and toggle loops (2.6). It also sets the toggle loops' distance when speculative pipelining is off.
 - **Why 4:** every entry computes up to N conditions for iterations that may never run, and these loops often run only a few dozen iterations.
 - **Measured** (`swp-shift-recurrences.md` 7.3, 9). On bitcount small, with 2.3 and 2.5 on and the fixed gem5:
 
@@ -254,11 +256,11 @@ Loop for.body:
 
 - **Avoid 1 and 2:** about 75,000 extra mispredicts, one per call, remain at those distances, and their cause has not been traced.
 
-### 2.5 `-riscv-ns-swp-shift-recurrences`
+### 2.5 `-riscv-ns-disable-swp-shift-recurrences`
 
-- **Default:** off.
-- **With the flag,** `x = x >> c` or `x = x << c` (`lshr`, `ashr` or `shl` by a constant) counts as an induction variable: in iteration j, x is `x0` shifted by `j × c`.
-- **Most of these loops have no trip count** (`while (x) { ...; x >>= 1; }`), so for them the flag needs 2.3 as well. In a counted loop, a shift uses 2.2's distance.
+- **Default:** shift recurrences are on. They were opt-in, as `-riscv-ns-swp-shift-recurrences`, until 2026-12-21. The flag sets the default, as in 2.3.
+- **When they are on,** `x = x >> c` or `x = x << c` (`lshr`, `ashr` or `shl` by a constant) counts as an induction variable: in iteration j, x is `x0` shifted by `j × c`.
+- **Most of these loops have no trip count** (`while (x) { ...; x >>= 1; }`), so they also need 2.3. In a counted loop, a shift uses 2.2's distance.
 - **Example,** bitcount's `bit_shifter`:
 
   ```c
@@ -268,12 +270,17 @@ Loop for.body:
 
   | Flags | Debug output |
   |---|---|
-  | none, or only shift | `trip count is not computable` |
-  | only speculative | `cannot compute ahead: br i1 %1, ...` |
-  | both | `pipelining br i1 %1, ... 4 iterations ahead` |
+  | none (both on) | `pipelining br i1 %1, ... 4 iterations ahead` |
+  | `-riscv-ns-disable-swp-shift-recurrences` | `cannot compute ahead: br i1 %1, ...` |
+  | `-riscv-ns-disable-swp-speculative` | `trip count is not computable` |
 
 - **Measured** on bitcount small, with both flags at default distances (`swp-shift-recurrences.md` 6.2, 9.4): cycles fall from 2.15× to 1.77× vanilla, and stall cycles behind a `pb` from 12.40M to 4.38M. Instructions rise from 43.66M to 50.57M.
 - **Not handled:** `x &= x - 1` (bitcount's `bit_count`) has no closed form and still stalls.
+- **Measured when 2.3 and 2.5 were made the default** (2026-12-21; small inputs, gem5 `d10b1e27dc`, against both off):
+  - **Code:** only 7 MiBench programs change: bitcount, cjpeg, fft, gs, lame, madplay and pgp. Nothing in musl or compiler-rt that MiBench links changes.
+  - **Cycles:** jpeg encode −1.3%, fft −1.0%, pgp encrypt −0.7%, lame −0.6%, mad −0.2%, bitcount +0.4%. Ghostscript, the only other program that changes, was not measured (its run had not finished).
+  - **Outputs:** all six measured runs match vanilla.
+  - **bitcount barely gains now:** `bit_shifter` is inlined into `main`, where the function branch budget (2.7) stops its loop from being pipelined. Only `ntbl_bitcnt` changes: its pb stall falls from 0.56M to 0.15M cycles, but its in-place prologue costs about as much (instructions +3.4%).
 
 ### 2.6 `-riscv-ns-swp-toggles`
 
@@ -321,8 +328,8 @@ If the allocator still runs out, the compile stops with an error that names the 
 ### 2.8 `-riscv-ns-swp-survey=<file>`
 
 - **Default:** off. The option is analysis only: the pass's decisions and the generated code are the same with or without it (checked on all 779 MiBench objects).
-- **What it does:** appends to `<file>` one record per function with loops, one per loop and one per conditional branch in a loop. Each loop and branch record lists **every** reason it would not be pipelined, not just the first one the pass stops at. They are evaluated as if `-riscv-ns-swp-speculative`, `-riscv-ns-swp-shift-recurrences` and `-riscv-ns-swp-toggles` were on. Each loop record also says what the pass did in this compile (`status=`).
-- **Use it** to find out what really blocks a loop, or to count blockers across a program. For example, without `-riscv-ns-swp-speculative`, remarks report "trip count is not computable" for a list walk. The survey also shows `ld-chase` and `rec-chase` for its condition, and `fn-branch-budget` if the function is too large.
+- **What it does:** appends to `<file>` one record per function with loops, one per loop and one per conditional branch in a loop. Each loop and branch record lists **every** reason it would not be pipelined, not just the first one the pass stops at. They are evaluated as if speculative pipelining, shift recurrences and toggles were all on, even where disabled. Each loop record also says what the pass did in this compile (`status=`).
+- **Use it** to find out what really blocks a loop, or to count blockers across a program. For example, with `-riscv-ns-disable-swp-speculative`, remarks report "trip count is not computable" for a list walk. The survey also shows `ld-chase` and `rec-chase` for its condition, and `fn-branch-budget` if the function is too large.
 - **Pass `-g`** (`-gline-tables-only` is enough) so the records carry file, line and column for matching profiles. Delete the file before a new build, since it is only ever appended to. Parallel compiles can share it.
 - [swp-survey.md](swp-survey.md) has the record format, every tag, how it was checked, and what it found on MiBench.
 
@@ -580,8 +587,8 @@ Run with `-pass-remarks=riscv-branch-condition-pipelining -debug-only=riscv-bran
 
 | Message | What to try |
 |---|---|
-| `trip count is not computable` | `-riscv-ns-swp-speculative`. This only works if the condition does not load. |
-| `cannot compute ahead`, with a constant shift of the tested value | `-riscv-ns-swp-shift-recurrences`. For a `while` loop, add `-riscv-ns-swp-speculative`. |
+| `trip count is not computable` | Speculative pipelining (2.3) is off for this loop, by `-riscv-ns-disable-swp-speculative` or its annotation. It only works if the condition does not load. |
+| `cannot compute ahead`, with a constant shift of the tested value | Shift recurrences (2.5) are off for this loop, by `-riscv-ns-disable-swp-shift-recurrences` or its annotation. |
 | `cannot compute ahead`, with a value flipped every iteration | `-riscv-ns-swp-toggles` |
 | `cannot compute ahead`, otherwise | The condition uses something that cannot be cloned, or it is longer than `-riscv-ns-swp-max-slice-size`. |
 | `a store could clobber what the condition of ... reads` | If the loaded address is loop-invariant, inspect [version promotion](version-promote.md) in the earlier IR optimization pipeline. Otherwise, prove the pointers don't alias (`restrict`) where valid, or accept that the loop writes what it reads. |
@@ -598,13 +605,13 @@ with [branchless select](branchless-select.md) enabled and explicitly disabled.
 The default mask fallback removes selection branches only when an integer
 select reaches SelectionDAG lowering.
 
-### 6.2 Trying the opt-in extensions
+### 6.2 Trying the opt-in extension
 
 ```
--mllvm -riscv-ns-swp-speculative -mllvm -riscv-ns-swp-shift-recurrences -mllvm -riscv-ns-swp-toggles
+-mllvm -riscv-ns-swp-toggles
 ```
 
-So far, the first two have been measured together on bitcount (1.77× vanilla, from 2.15×), the first alone on fft and on generated loops, and the third only compiled.
+Speculative pipelining and shift recurrences were opt-in too until 2026-12-21; they are now on by default (2.3, 2.5). To measure them, compare with `-mllvm -riscv-ns-disable-swp-speculative -mllvm -riscv-ns-disable-swp-shift-recurrences`. Toggles have been measured only on ADPCM (2.6).
 
 ### 6.3 A/B testing a flag in gem5
 

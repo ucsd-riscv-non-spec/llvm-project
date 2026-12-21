@@ -9,7 +9,7 @@
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-max-function-branches=1 -stop-after=riscv-branch-condition-pipelining < %t.ll | FileCheck %s --check-prefix=BUDGET
 
 ; OFF-NOT: call {{.*}}@llvm.riscv.ns.cond
-; REMARK: Non-Spec settings for function siblings, loop %first{{.*}}distance=2 (metadata){{.*}}speculative=0 (default)
+; REMARK: Non-Spec settings for function siblings, loop %first{{.*}}distance=2 (metadata){{.*}}speculative=1 (default)
 ; REMARK: requested distance 2, effective distance 2, force=false
 ; REMARK: Non-Spec settings for function siblings, loop %second{{.*}}distance=5 (metadata)
 ; REMARK: force active for loop loop: bypassing size, profitability, optsize and function branch budgets, memory dependence and speculative safety proofs

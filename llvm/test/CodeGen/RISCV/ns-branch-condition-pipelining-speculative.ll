@@ -1,27 +1,31 @@
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=4 \
 ; RUN:   -riscv-ns-swp-speculative-distance=4 \
-; RUN:   -riscv-ns-swp-speculative \
+; RUN:   -riscv-ns-disable-swp-shift-recurrences \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s | FileCheck %s
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=1 \
 ; RUN:   -riscv-ns-swp-speculative-distance=1 \
-; RUN:   -riscv-ns-swp-speculative \
+; RUN:   -riscv-ns-disable-swp-shift-recurrences \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=D1
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=62 \
 ; RUN:   -riscv-ns-swp-speculative-distance=62 \
-; RUN:   -riscv-ns-swp-speculative \
+; RUN:   -riscv-ns-disable-swp-shift-recurrences \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=D62
-; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-speculative \
+; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-disable-swp-shift-recurrences \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=DEF
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=4 \
+; RUN:   -riscv-ns-disable-swp-speculative \
+; RUN:   -riscv-ns-disable-swp-shift-recurrences \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=OFF
 
-; Tests -riscv-ns-swp-speculative: loops without a computable trip count are
-; pipelined in place when their conditions are safe to compute for
-; iterations that never run, and are left alone otherwise.
+; Tests speculative pipelining (on by default; -riscv-ns-disable-swp-speculative
+; turns it off): loops without a computable trip count are pipelined in place
+; when their conditions are safe to compute for iterations that never run, and
+; are left alone otherwise. Shift recurrences are disabled here; they are
+; tested in ns-branch-condition-pipelining-shift.ll.
 
 declare void @ext(i64)
 
@@ -318,7 +322,8 @@ exit:
   ret i64 %i
 }
 
-; A recurrence that is not affine cannot be advanced to a later iteration.
+; Without shift recurrences, a recurrence that is not affine cannot be
+; advanced to a later iteration.
 ; while (x != 0) { n++; x >>= 1; }
 ; CHECK-LABEL: define {{.*}} @reject_shift_recurrence(
 ; CHECK-NOT:     llvm.riscv.ns.cond

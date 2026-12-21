@@ -1,5 +1,7 @@
 # Shift recurrences in branch condition pipelining (`-riscv-ns-swp-shift-recurrences`)
 
+**Status (2026-12-21):** on by default. The opt-in flag this record uses was replaced by `-riscv-ns-disable-swp-shift-recurrences`, which turns it off; see the optimization guide (2.3, 2.5) for the measurements when the default changed. The rest of this record describes the change as it was made.
+
 Record of the second change to `RISCVBranchConditionPipelining`: conditions on a value shifted by the same constant every iteration (`x >>= 1`) can be computed ahead, alongside affine induction variables. Branch `swp-speculative`, on top of change 1 (`dbcdc6c8096e`, `-riscv-ns-swp-speculative`, recorded in `swp-speculative.md`). Started 2026-11-10.
 
 The change is verified in the same layers as change 1; all five are done (layer 5 in section 8). Section 7 records a distance sweep and a per-call mispredict that first looked like a compiler problem with leftover queue bits and turned out to be a gem5 bug. Section 9 records a follow-up: loops without a trip count now default to distance 4 (`-riscv-ns-swp-speculative-distance`).

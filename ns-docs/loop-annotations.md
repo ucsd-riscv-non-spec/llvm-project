@@ -57,8 +57,8 @@ supplied options; an absent boolean inherits its default and differs from false.
 | `force` | `force` | `i1` | false |
 | `swp_distance` | `swp.distance` | `i32`, 1–62 | `-riscv-ns-swp-distance` (16) |
 | `swp_speculative_distance` | `swp.speculative_distance` | `i32`, 1–62 | `-riscv-ns-swp-speculative-distance` (4) |
-| `swp_speculative` | `swp.speculative` | `i1` | `-riscv-ns-swp-speculative` (false) |
-| `swp_shift_recurrences` | `swp.shift_recurrences` | `i1` | `-riscv-ns-swp-shift-recurrences` (false) |
+| `swp_speculative` | `swp.speculative` | `i1` | true, unless `-riscv-ns-disable-swp-speculative` |
+| `swp_shift_recurrences` | `swp.shift_recurrences` | `i1` | true, unless `-riscv-ns-disable-swp-shift-recurrences` |
 | `swp_toggles` | `swp.toggles` | `i1` | `-riscv-ns-swp-toggles` (false) |
 | `swp_max_slice_size` | `swp.max_slice_size` | `i32`, 1–2147483647 | `-riscv-ns-swp-max-slice-size` (16) |
 | `swp_max_loop_size` | `swp.max_loop_size` | `i32`, 1–2147483647 | `-riscv-ns-swp-max-loop-size` (256) |
@@ -71,6 +71,12 @@ switches: `-riscv-ns-disable-software-pipelining`,
 `-riscv-ns-disable-ir-loop-fission`, and
 `-disable-loop-fission-decomposed-branch`. A numeric option or force does not
 turn on a disabled pass or an opt-in feature.
+
+`-riscv-ns-disable-swp-speculative` and `-riscv-ns-disable-swp-shift-recurrences`
+are not kill switches: they only change the default of `swp.speculative` and
+`swp.shift_recurrences` (both true since 2026-12-21, when they replaced the
+opt-in `-riscv-ns-swp-speculative` and `-riscv-ns-swp-shift-recurrences`), and a
+loop's metadata still overrides that default either way.
 
 The legacy counted SWP distance of zero disables every SWP path for loops that
 inherit it. A positive local counted distance overrides that zero. Likewise,

@@ -1,5 +1,7 @@
 # Speculative branch condition pipelining (`-riscv-ns-swp-speculative`)
 
+**Status (2026-12-21):** on by default. The opt-in flag this record uses was replaced by `-riscv-ns-disable-swp-speculative`, which turns it off; see the optimization guide (2.3, 2.5) for the measurements when the default changed. The rest of this record describes the change as it was made.
+
 Record of the change to `RISCVBranchConditionPipelining` that lets it pipeline loops without a computable trip count, and of how it was verified. Branch `swp-speculative`, on top of `archit-debug` (`b553d41cb062`: `non-spec` `5dbf685` + Mitchell's `acb2007` + his uncommitted paired-condition patch). Written 2026-11-10.
 
 Verification is done in layers. This document covers layers 1 to 5.

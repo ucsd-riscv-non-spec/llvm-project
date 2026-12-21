@@ -1,20 +1,23 @@
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=4 \
 ; RUN:   -riscv-ns-swp-speculative-distance=4 -riscv-ns-swp-toggles \
+; RUN:   -riscv-ns-disable-swp-speculative \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s | FileCheck %s
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=4 \
 ; RUN:   -riscv-ns-swp-speculative-distance=3 -riscv-ns-swp-toggles \
+; RUN:   -riscv-ns-disable-swp-speculative \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=D3
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-toggles \
+; RUN:   -riscv-ns-disable-swp-speculative \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=DEF
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=4 \
 ; RUN:   -riscv-ns-swp-speculative-distance=4 -riscv-ns-swp-toggles \
-; RUN:   -riscv-ns-swp-speculative \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=SPEC
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=4 \
 ; RUN:   -riscv-ns-swp-speculative-distance=4 \
+; RUN:   -riscv-ns-disable-swp-speculative \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=OFF
 
@@ -284,8 +287,8 @@ exit:
   ret void
 }
 
-; A loop without a trip count is only pipelined with
-; -riscv-ns-swp-speculative, which can then use the toggle too.
+; A loop without a trip count is only pipelined with speculative pipelining
+; (the SPEC lines; the others disable it), which can then use the toggle too.
 ; do { v = in[i++]; if (t) s += v; t = !t; } while (v != 0);
 ; CHECK-LABEL: define {{.*}} @no_trip_count(
 ; CHECK-NOT:     call {{.*}}@llvm.riscv.ns.cond

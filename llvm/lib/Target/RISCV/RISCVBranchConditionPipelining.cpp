@@ -45,18 +45,22 @@
 //    and so already execute in every iteration;
 //  - no store in the loop can write what a load in the condition reads in
 //    the iterations the load now moves across;
-//  - the loop has a computable trip count and no exit but its latch,
-//    other than into undefined behavior.
+//  - the loop has a computable trip count (but see below) and no exit but
+//    its latch, other than into undefined behavior.
 //
-// With -riscv-ns-swp-speculative, a loop without a computable trip count is
-// also pipelined, if each instruction of its conditions is safe to execute
-// on any operands (no loads, no division that could trap or be undefined).
-// Its conditions are then also computed for iterations that never run, so
-// there is no kernel copy, guard or drain loop: the loop is rewritten in
-// place, its latch's condition can be pipelined too, and the conditions
-// left queued when it exits are discarded by init the next time it is
-// entered. The clones drop flags such as nsw, which an iteration that never
-// runs could violate.
+// A loop without a computable trip count is also pipelined, unless
+// -riscv-ns-disable-swp-speculative is given, if each instruction of its
+// conditions is safe to execute on any operands (no loads, no division that
+// could trap or be undefined). Its conditions are then also computed for
+// iterations that never run, so there is no kernel copy, guard or drain loop:
+// the loop is rewritten in place, its latch's condition can be pipelined too,
+// and the conditions left queued when it exits are discarded by init the next
+// time it is entered. The clones drop flags such as nsw, which an iteration
+// that never runs could violate.
+//
+// A value shifted by a constant every iteration (x >>= c, x <<= c) is also
+// computed ahead like an induction variable, by one shift of c times the
+// distance, unless -riscv-ns-disable-swp-shift-recurrences is given.
 //
 // With -riscv-ns-swp-toggles, a value flipped every iteration (x = !x, or
 // x ^= m for an invariant m) can be computed ahead like an induction
@@ -67,8 +71,8 @@
 //
 // With -riscv-ns-swp-survey=<file>, the pass also appends to <file> every
 // reason each loop, and each conditional branch in it, would not be
-// pipelined, not only the first one it stops at, as if the opt-in features
-// above were on. The survey only reads the IR, so the output does not change.
+// pipelined, not only the first one it stops at, as if the features above
+// were all on. The survey only reads the IR, so the output does not change.
 // ns-docs/swp-survey.md describes the records.
 //
 // The queue operations are the llvm.riscv.ns.cond.* intrinsics. Instruction
@@ -155,10 +159,10 @@ static cl::opt<unsigned> MaxFunctionBranches(
     cl::desc("Do not pipeline a loop if the function could then need more "
              "branch registers than this"));
 
-static cl::opt<bool> EnableShiftRecurrences(
-    "riscv-ns-swp-shift-recurrences", cl::Hidden, cl::init(false),
-    cl::desc("Also compute ahead conditions on values shifted by a constant "
-             "every iteration, such as x >>= 1"));
+static cl::opt<bool> DisableShiftRecurrences(
+    "riscv-ns-disable-swp-shift-recurrences", cl::Hidden, cl::init(false),
+    cl::desc("Do not compute ahead conditions on values shifted by a "
+             "constant every iteration, such as x >>= 1"));
 
 static cl::opt<bool> EnableToggles(
     "riscv-ns-swp-toggles", cl::Hidden, cl::init(false),
@@ -166,10 +170,11 @@ static cl::opt<bool> EnableToggles(
              "iteration, such as x = !x, in place when a loop's conditions "
              "read nothing else"));
 
-static cl::opt<bool> EnableSpeculativePipelining(
-    "riscv-ns-swp-speculative", cl::Hidden, cl::init(false),
-    cl::desc("Also pipeline loops without a computable trip count when the "
-             "conditions can be computed for iterations that never run"));
+static cl::opt<bool> DisableSpeculativePipelining(
+    "riscv-ns-disable-swp-speculative", cl::Hidden, cl::init(false),
+    cl::desc("Do not pipeline loops without a computable trip count, whose "
+             "conditions would also be computed for iterations that never "
+             "run"));
 
 // Each entry of a loop without a trip count computes this many conditions
 // for iterations that may never run, so it is kept shorter than the distance
@@ -1030,8 +1035,9 @@ std::optional<LoopPlan> RISCVBranchConditionPipelining::analyzeLoop(
                       "is disabled";
       LLVM_DEBUG(dbgs() << "  trip count is not computable\n");
       missedLoop(L, "NoTripCount",
-                 "the trip count cannot be computed (-riscv-ns-swp-speculative "
-                 "pipelines such loops in place)");
+                 "the trip count cannot be computed, and speculative "
+                 "pipelining is disabled for this loop "
+                 "(-riscv-ns-disable-swp-speculative or its metadata)");
       return std::nullopt;
     }
     // Without a trip count, the loop is pipelined in place: its conditions
@@ -1602,9 +1608,10 @@ void RISCVBranchConditionPipelining::missed(Loop *L, StringRef Name,
 //===----------------------------------------------------------------------===//
 // The survey (-riscv-ns-swp-survey). For every loop and every conditional
 // branch in it, records all the reasons it would not be pipelined, evaluated
-// as if every opt-in feature (speculative, shift recurrences, toggles) were on
-// and no failed check stopped the analysis. It reads the IR and the analyses
-// only, so the pass's decisions and output are the same with or without it.
+// as if speculative pipelining, shift recurrences and toggles were all on,
+// even where disabled, and no failed check stopped the analysis. It reads the
+// IR and the analyses only, so the pass's decisions and output are the same
+// with or without it.
 // The records and tags are described in ns-docs/swp-survey.md.
 //===----------------------------------------------------------------------===//
 
@@ -2146,7 +2153,7 @@ bool RISCVBranchConditionPipelining::runOnFunction(Function &F) {
     }
     const RISCVNS::SWPSettings Settings = Options->resolveSWP(
         {true, false, PipelineDistance, SpeculativePipelineDistance,
-         EnableSpeculativePipelining, EnableShiftRecurrences, EnableToggles,
+         !DisableSpeculativePipelining, !DisableShiftRecurrences, EnableToggles,
          MaxSliceSize, MaxLoopSize, MaxPrologueSize},
         DisableSoftwarePipelining);
     bool Annotated = Options->hasRequests();

@@ -7,7 +7,7 @@ Record of the survey option added to `RISCVBranchConditionPipelining`: for every
 ## 1. Why
 
 - **The pass stops at the first check that fails.** Its remarks and `-debug-only` output give that one reason. Most loops fail several checks, so fixing the reported one often unlocks nothing.
-- **The opt-in flags hide reasons.** For example, none of the workspace's `ns-*` configurations passes `-riscv-ns-swp-speculative`. So every loop without a computable trip count stops at "trip count is not computable", and the check on loads in its conditions is never reached.
+- **Features that are off hide reasons.** For example, until 2026-12-21 speculative pipelining was opt-in, and none of the workspace's `ns-*` configurations passed `-riscv-ns-swp-speculative`. So every loop without a computable trip count stopped at "trip count is not computable", and the check on loads in its conditions was never reached.
 - **What it was written for:** to measure which loops a predicated load would unlock (loops whose branch conditions load through a pointer being chased, `p = p->next`), and what else blocks the same loops. Section 6 has the result.
 
 ## 2. Using it
@@ -53,7 +53,7 @@ B	survey.c	count_key	loop	-	0	0	latch,ld-chase,rec-chase,recld-chase,slice=2
 
 ## 4. What is evaluated
 
-- **Every check, independently,** as if `-riscv-ns-swp-speculative`, `-riscv-ns-swp-shift-recurrences` and `-riscv-ns-swp-toggles` were all on, with the distances and size limits of the command line.
+- **Every check, independently,** as if speculative pipelining, shift recurrences and toggles were all on, even where they are disabled, with the distances and size limits of the command line.
 - **The pass's own helpers decide:** `findInductionVar`, `isClonableIntoCondition`, `findSafeDistance` and `estimateBranchRegisters`. So the survey agrees with the pass on what is an induction variable, what can be cloned and which stores clobber a load.
 - **`fn-branch-budget` is per loop:** the function's estimate plus what this loop would add, compared with the limit. The pass itself also counts the loops of the function that it has already pipelined.
 - **Loads only block loops without a trip count.** In a loop with a trip count, every iteration up to it runs, so its loads are safe to compute ahead. They are still tagged.
@@ -164,7 +164,7 @@ MiBench, musl and compiler-rt, built at `-O2 -g` with the workspace's pb flags:
   - also allowing invariant and in-bounds loads: still 213;
   - also allowing chase loads: 695;
   - also allowing affine loads in scans: 961.
-- **In gem5:** 27 small MiBench runs, measured as cycles that `pb`s wait at dispatch for their condition. Chase loads are the largest single unlock, about 95M of 474M stall cycles, almost all in dijkstra and lout. They only unlock together with `-riscv-ns-swp-speculative` and a better budget.
+- **In gem5:** 27 small MiBench runs, measured as cycles that `pb`s wait at dispatch for their condition. Chase loads are the largest single unlock, about 95M of 474M stall cycles, almost all in dijkstra and lout. They only unlock together with speculative pipelining (on by default since 2026-12-21) and a better budget.
 - **The budget estimate is the main removable blocker.** It counts every branch, return and call in the whole function, and refuses above 32. The median function estimates 23.
 
 The aggregation (grouping tags by what would remove them, and joining gem5 profiles on file, line and column) is outside this repository.

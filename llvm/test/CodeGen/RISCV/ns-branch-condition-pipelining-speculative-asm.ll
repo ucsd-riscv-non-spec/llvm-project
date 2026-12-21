@@ -1,9 +1,8 @@
 ; RUN: llc -mtriple=riscv64 -mattr=+m -O2 -riscv-ns-swp-distance=4 \
-; RUN:   -riscv-ns-swp-speculative-distance=4 \
-; RUN:   -riscv-ns-swp-speculative < %s | FileCheck %s
+; RUN:   -riscv-ns-swp-speculative-distance=4 < %s | FileCheck %s
 
 ; Tests that RISCVBranchSetupHoisting leaves the setup of a queue from
-; -riscv-ns-swp-speculative in the loop's preheader. A speculative loop
+; speculative pipelining (on by default) in the loop's preheader. A speculative loop
 ; leaves up to D conditions queued when it exits, which only that setup
 ; (its BMOVS and BMOVT, which empty the queue) discards before the loop is
 ; entered again. Hoisted out of an enclosing loop, it would run once, and the

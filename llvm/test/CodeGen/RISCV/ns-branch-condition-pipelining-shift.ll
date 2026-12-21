@@ -1,25 +1,23 @@
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=4 \
 ; RUN:   -riscv-ns-swp-speculative-distance=4 \
-; RUN:   -riscv-ns-swp-speculative -riscv-ns-swp-shift-recurrences \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s | FileCheck %s
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=16 \
 ; RUN:   -riscv-ns-swp-speculative-distance=16 \
-; RUN:   -riscv-ns-swp-speculative -riscv-ns-swp-shift-recurrences \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=D16
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=4 \
 ; RUN:   -riscv-ns-swp-speculative-distance=4 \
-; RUN:   -riscv-ns-swp-speculative \
+; RUN:   -riscv-ns-disable-swp-shift-recurrences \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=OFF
 ; RUN: llc -mtriple=riscv64 -O2 \
-; RUN:   -riscv-ns-swp-speculative -riscv-ns-swp-shift-recurrences \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=DEF
 
-; Tests -riscv-ns-swp-shift-recurrences: a value shifted by the same constant
-; every iteration is advanced to a later iteration by one shift of the total
-; amount, so conditions on it can be computed ahead.
+; Tests shift recurrences (on by default; -riscv-ns-disable-swp-shift-recurrences
+; turns them off): a value shifted by the same constant every iteration is
+; advanced to a later iteration by one shift of the total amount, so
+; conditions on it can be computed ahead.
 
 ; ntbl_bitcnt in MiBench bitcount, after tail recursion elimination:
 ; do { cnt += bits[x & 15]; x >>= 4; } while (x >= 16) (signed).

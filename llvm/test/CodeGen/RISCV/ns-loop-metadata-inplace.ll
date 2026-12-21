@@ -1,5 +1,5 @@
-; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-speculative-distance=9 -riscv-ns-swp-toggles -riscv-ns-swp-shift-recurrences -stop-after=riscv-branch-condition-pipelining < %s | FileCheck %s
-; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-speculative -stop-after=riscv-branch-condition-pipelining < %s | FileCheck %s --check-prefix=LOCAL-OFF
+; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-speculative-distance=9 -riscv-ns-swp-toggles -riscv-ns-disable-swp-speculative -stop-after=riscv-branch-condition-pipelining < %s | FileCheck %s
+; RUN: llc -mtriple=riscv64 -O2 -stop-after=riscv-branch-condition-pipelining < %s | FileCheck %s --check-prefix=LOCAL-OFF
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=0 -stop-after=riscv-branch-condition-pipelining < %s | FileCheck %s --check-prefix=OFF
 ; RUN: llc -mtriple=riscv64 -mattr=+m -O2 -stop-after=riscv-loop-fission-decomposed-branch < %s -o /dev/null
 
@@ -135,7 +135,8 @@ exit:
   ret i64 %half
 }
 
-; Distance and force do not implicitly enable speculative SWP.
+; Distance and force do not enable speculative SWP when the command line
+; turns it off.
 define i64 @feature_gate_absent(i64 %x) {
 ; CHECK-LABEL: define {{.*}} @feature_gate_absent(
 ; CHECK-NOT: call {{.*}}@llvm.riscv.ns.cond
@@ -151,7 +152,7 @@ exit:
   ret i64 %half
 }
 
-; Explicit shift disable beats the command-line feature enable and force.
+; Explicit shift disable beats the default (on) and force.
 define i64 @shift_disabled(i64 %x) {
 ; CHECK-LABEL: define {{.*}} @shift_disabled(
 ; CHECK-NOT: call {{.*}}@llvm.riscv.ns.cond
