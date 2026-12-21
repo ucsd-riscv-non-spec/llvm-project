@@ -1,30 +1,31 @@
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=4 \
-; RUN:   -riscv-ns-swp-speculative-distance=4 -riscv-ns-swp-toggles \
+; RUN:   -riscv-ns-swp-speculative-distance=4 \
 ; RUN:   -riscv-ns-disable-swp-speculative \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s | FileCheck %s
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=4 \
-; RUN:   -riscv-ns-swp-speculative-distance=3 -riscv-ns-swp-toggles \
+; RUN:   -riscv-ns-swp-speculative-distance=3 \
 ; RUN:   -riscv-ns-disable-swp-speculative \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=D3
-; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-toggles \
+; RUN: llc -mtriple=riscv64 -O2 \
 ; RUN:   -riscv-ns-disable-swp-speculative \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=DEF
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=4 \
-; RUN:   -riscv-ns-swp-speculative-distance=4 -riscv-ns-swp-toggles \
+; RUN:   -riscv-ns-swp-speculative-distance=4 \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=SPEC
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=4 \
 ; RUN:   -riscv-ns-swp-speculative-distance=4 \
-; RUN:   -riscv-ns-disable-swp-speculative \
+; RUN:   -riscv-ns-disable-swp-speculative -riscv-ns-disable-swp-toggles \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=OFF
 
-; Tests -riscv-ns-swp-toggles: a value flipped every iteration is advanced to
-; a later iteration by flipping it once or not at all, a branch may test it
-; directly, and a loop whose conditions read nothing else is pipelined in
-; place even though it has a trip count.
+; Tests toggles (on by default; -riscv-ns-disable-swp-toggles turns them off,
+; the OFF lines): a value flipped every iteration is advanced to a later
+; iteration by flipping it once or not at all, a branch may test it directly,
+; and a loop whose conditions read nothing else is pipelined in place even
+; though it has a trip count.
 
 ; The shape of bufferstep in MiBench ADPCM:
 ; for (i = 0; i < n; i++) { v = in[i]; if (t) *out++ = v; t = !t; }

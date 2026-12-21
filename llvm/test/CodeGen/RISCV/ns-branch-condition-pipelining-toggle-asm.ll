@@ -1,7 +1,7 @@
-; RUN: llc -mtriple=riscv64 -mattr=+m -O2 -riscv-ns-swp-toggles < %s \
+; RUN: llc -mtriple=riscv64 -mattr=+m -O2 < %s \
 ; RUN:   | FileCheck %s
 
-; Tests that a counted loop pipelined in place by -riscv-ns-swp-toggles
+; Tests that a counted loop pipelined in place by toggles (on by default)
 ; stays a hardware loop, and that RISCVBranchSetupHoisting leaves the setup
 ; of its queue in the loop's preheader, as for
 ; ns-branch-condition-pipelining-speculative-asm.ll: the loop leaves four

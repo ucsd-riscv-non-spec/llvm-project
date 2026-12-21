@@ -123,7 +123,7 @@ suffixes in the second column have the prefix `llvm.loop.riscv.ns.`.
 | `swp_max_prologue_size` | `swp.max_prologue_size` | 1–2³¹−1 | `-riscv-ns-swp-max-prologue-size` (512) |
 | `fission_queue_depth` | `fission.queue_depth` | 1–64 | IR: fixed 64; machine: `-loop-fission-queue-depth` (64) |
 
-(2026-12-21: `swp_speculative` and `swp_shift_recurrences` now default to on; the flags that set their defaults are `-riscv-ns-disable-swp-speculative` and `-riscv-ns-disable-swp-shift-recurrences`. See `loop-annotations.md`.)
+(2026-12-21: `swp_speculative`, `swp_shift_recurrences` and `swp_toggles` now default to on; the flags that set their defaults are `-riscv-ns-disable-swp-speculative`, `-riscv-ns-disable-swp-shift-recurrences` and `-riscv-ns-disable-swp-toggles`. See `loop-annotations.md`.)
 
 An omitted hint inherits the compile's setting. In particular, an omitted
 boolean differs from an explicit `disable`. A numeric hint alone does not enable

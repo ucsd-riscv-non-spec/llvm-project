@@ -62,12 +62,13 @@
 // computed ahead like an induction variable, by one shift of c times the
 // distance, unless -riscv-ns-disable-swp-shift-recurrences is given.
 //
-// With -riscv-ns-swp-toggles, a value flipped every iteration (x = !x, or
-// x ^= m for an invariant m) can be computed ahead like an induction
-// variable, and a branch may test it directly. Such a value repeats every two
-// iterations whether or not those iterations run, so a loop whose pipelined
-// conditions read nothing else is also pipelined in place, even if it has a
-// trip count. Its latch stays a counted exit.
+// A value flipped every iteration (x = !x, or x ^= m for an invariant m) is
+// computed ahead like an induction variable, unless
+// -riscv-ns-disable-swp-toggles is given, and a branch may test it directly.
+// Such a value repeats every two iterations whether or not those iterations
+// run, so a loop whose pipelined conditions read nothing else is also
+// pipelined in place, even if it has a trip count. Its latch stays a counted
+// exit.
 //
 // With -riscv-ns-swp-survey=<file>, the pass also appends to <file> every
 // reason each loop, and each conditional branch in it, would not be
@@ -164,11 +165,11 @@ static cl::opt<bool> DisableShiftRecurrences(
     cl::desc("Do not compute ahead conditions on values shifted by a "
              "constant every iteration, such as x >>= 1"));
 
-static cl::opt<bool> EnableToggles(
-    "riscv-ns-swp-toggles", cl::Hidden, cl::init(false),
-    cl::desc("Also compute ahead conditions on values flipped every "
-             "iteration, such as x = !x, in place when a loop's conditions "
-             "read nothing else"));
+static cl::opt<bool> DisableToggles(
+    "riscv-ns-disable-swp-toggles", cl::Hidden, cl::init(false),
+    cl::desc("Do not compute ahead conditions on values flipped every "
+             "iteration, such as x = !x (nor pipeline in place a counted "
+             "loop whose conditions read nothing else)"));
 
 static cl::opt<bool> DisableSpeculativePipelining(
     "riscv-ns-disable-swp-speculative", cl::Hidden, cl::init(false),
@@ -2153,8 +2154,8 @@ bool RISCVBranchConditionPipelining::runOnFunction(Function &F) {
     }
     const RISCVNS::SWPSettings Settings = Options->resolveSWP(
         {true, false, PipelineDistance, SpeculativePipelineDistance,
-         !DisableSpeculativePipelining, !DisableShiftRecurrences, EnableToggles,
-         MaxSliceSize, MaxLoopSize, MaxPrologueSize},
+         !DisableSpeculativePipelining, !DisableShiftRecurrences,
+         !DisableToggles, MaxSliceSize, MaxLoopSize, MaxPrologueSize},
         DisableSoftwarePipelining);
     bool Annotated = Options->hasRequests();
     if (Annotated) {

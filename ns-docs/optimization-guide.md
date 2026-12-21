@@ -6,7 +6,7 @@ What the Non-Spec compiler flags do, when to change them, and what to watch for.
 - the queue depth is 63 (3.1, 3.3);
 - the sha caveat (1.4), the gem5 recipe (6.3) and a new section on known issues (10).
 
-The pipelining survey, `-riscv-ns-swp-survey` (2.8), was added the same day, on top of `a1073bf94e6f`. On 2026-12-21, speculative pipelining (2.3) and shift recurrences (2.5) became on by default; their flags are now `-riscv-ns-disable-swp-speculative` and `-riscv-ns-disable-swp-shift-recurrences`.
+The pipelining survey, `-riscv-ns-swp-survey` (2.8), was added the same day, on top of `a1073bf94e6f`. On 2026-12-21, speculative pipelining (2.3) and shift recurrences (2.5) became on by default; their flags are now `-riscv-ns-disable-swp-speculative` and `-riscv-ns-disable-swp-shift-recurrences`. Toggles (2.6) followed the same day: `-riscv-ns-disable-swp-toggles`.
 
 The other files in `ns-docs/` hold the design and measurements behind the newer options. This guide links to them and does not repeat them. The original example outputs in sections 2–5 came from the `llc-dev` build at `302081b0c246` and have not been regenerated for the newer defaults.
 
@@ -28,7 +28,7 @@ The other files in `ns-docs/` hold the design and measurements behind the newer 
 | `-riscv-ns-disable-swp-speculative` | speculative pipelining on | 2.3 |
 | `-riscv-ns-swp-speculative-distance=N` | 4 (max 62) | 2.4 |
 | `-riscv-ns-disable-swp-shift-recurrences` | shift recurrences on | 2.5 |
-| `-riscv-ns-swp-toggles` | off | 2.6 |
+| `-riscv-ns-disable-swp-toggles` | toggles on | 2.6 |
 | `-riscv-ns-swp-max-slice-size=N` | 16 | 2.7 |
 | `-riscv-ns-swp-max-loop-size=N` | 256 | 2.7 |
 | `-riscv-ns-swp-max-prologue-size=N` | 512 | 2.7 |
@@ -48,13 +48,13 @@ The other files in `ns-docs/` hold the design and measurements behind the newer 
 | `-riscv-ns-disable-branch-reg-hints` | hints on | 5.8 |
 | `-mtune=pbtb-o3` (a Clang option, not `-mllvm`) | generic tuning | [9](#9-tuning-for-the-gem5-core) |
 
-Everything is on by default except `-riscv-ns-swp-toggles` (2.6), which is opt-in, and the survey (`-riscv-ns-swp-survey`), which only writes a report. The two feature disables of 2.3 and 2.5 only set the default: a loop's annotation can still turn the feature on for that loop ([loop annotations](loop-annotations.md)). The pass disables are compile-wide kill switches.
+Everything is on by default except the survey (`-riscv-ns-swp-survey`), which only writes a report. The three feature disables of 2.3, 2.5 and 2.6 only set the default: a loop's annotation can still turn the feature on for that loop ([loop annotations](loop-annotations.md)). The pass disables are compile-wide kill switches.
 
 ### 1.2 Passing the flags
 
 - All of them are hidden `cl::opt`s, so `llc --help-hidden` lists them.
 - With `llc`, pass them directly. With `clang`, pass each one through `-mllvm`:
-  `clang -O2 -mllvm -riscv-ns-swp-toggles -mllvm -riscv-ns-swp-speculative-distance=3 ...`
+  `clang -O2 -mllvm -riscv-ns-disable-swp-toggles -mllvm -riscv-ns-swp-speculative-distance=3 ...`
 - **Version promotion runs during IR optimization.** Set its controls in Clang
   or `opt`; ordinary `llc` does not run that pipeline, and cannot undo promotion
   already present in its input. `riscv-ns-version-promote` is an `opt` pass name,
@@ -282,10 +282,10 @@ Loop for.body:
   - **Outputs:** all six measured runs match vanilla.
   - **bitcount barely gains now:** `bit_shifter` is inlined into `main`, where the function branch budget (2.7) stops its loop from being pipelined. Only `ntbl_bitcnt` changes: its pb stall falls from 0.56M to 0.15M cycles, but its in-place prologue costs about as much (instructions +3.4%).
 
-### 2.6 `-riscv-ns-swp-toggles`
+### 2.6 `-riscv-ns-disable-swp-toggles`
 
-- **Default:** off.
-- **With the flag,** a value flipped every iteration (`x = !x`, or `x ^= m` with `m` invariant) counts as an induction variable.
+- **Default:** toggles are on. They were opt-in, as `-riscv-ns-swp-toggles`, until 2026-12-21. The flag sets the default, as in 2.3.
+- **When they are on,** a value flipped every iteration (`x = !x`, or `x ^= m` with `m` invariant) counts as an induction variable.
 - **How the loop is rewritten:**
   - If every pipelined condition of the loop reads only toggles, with no loads, the loop is pipelined in place even when it has a trip count, at 2.4's distance. Its latch stays an ordinary counted exit.
   - Otherwise, the toggle is just another induction variable in a counted loop, at 2.2's distance.
@@ -300,15 +300,17 @@ Loop for.body:
   ```
 
   ```
-  default:  cannot compute ahead:   br i1 %step.09, label %if.else, label %if.then
-  toggles:  pipelining   br i1 %step.09, ... 16 iterations ahead
+  default:  pipelining   br i1 %step.09, ... 16 iterations ahead
             every condition reads only toggles, pipelining in place 4 iterations ahead
+  -riscv-ns-disable-swp-toggles:
+            cannot compute ahead:   br i1 %step.09, label %if.else, label %if.then
   ```
 
 - **Evidence** (`swp-toggles.md` 6 to 9):
   - Only ADPCM's code changes among the 27 MiBench workloads that build.
   - Its loops match a hand-edited version that the gap analysis measured at about 11% (encode) and 17% (decode) fewer cycles.
-  - **This flag has not been run in gem5.** Treat it as unverified.
+  - **Measured when it was made the default** (2026-12-21; small inputs, gem5 `d10b1e27dc`, against toggles off): only ADPCM's code changes in MiBench, musl and compiler-rt. Decode: −3.7% cycles, pb stall 2.06M to 0.01M cycles. Encode: cycles unchanged, although its pb stall falls from 1.72M to 0.01M; its other branches set its pace. Outputs match vanilla.
+  - **Why it is safe as a default:** it only adds loops the pass rejected before. A toggle at distance D is the toggle itself or one `xor`, so each entry of an in-place loop costs a queue reset and D pushes, with no loads. The one way it can cost cycles is through the function branch budget (2.7): a toggle loop pipelined first can leave too little budget for a hotter loop later in the same function. That happens nowhere in MiBench.
 
 ### 2.7 Size limits
 
@@ -589,7 +591,7 @@ Run with `-pass-remarks=riscv-branch-condition-pipelining -debug-only=riscv-bran
 |---|---|
 | `trip count is not computable` | Speculative pipelining (2.3) is off for this loop, by `-riscv-ns-disable-swp-speculative` or its annotation. It only works if the condition does not load. |
 | `cannot compute ahead`, with a constant shift of the tested value | Shift recurrences (2.5) are off for this loop, by `-riscv-ns-disable-swp-shift-recurrences` or its annotation. |
-| `cannot compute ahead`, with a value flipped every iteration | `-riscv-ns-swp-toggles` |
+| `cannot compute ahead`, with a value flipped every iteration | Toggles (2.6) are off for this loop, by `-riscv-ns-disable-swp-toggles` or its annotation. |
 | `cannot compute ahead`, otherwise | The condition uses something that cannot be cloned, or it is longer than `-riscv-ns-swp-max-slice-size`. |
 | `a store could clobber what the condition of ... reads` | If the loaded address is loop-invariant, inspect [version promotion](version-promote.md) in the earlier IR optimization pipeline. Otherwise, prove the pointers don't alias (`restrict`) where valid, or accept that the loop writes what it reads. |
 | `loop is too large to duplicate` | `-riscv-ns-swp-max-loop-size` |
@@ -605,13 +607,15 @@ with [branchless select](branchless-select.md) enabled and explicitly disabled.
 The default mask fallback removes selection branches only when an integer
 select reaches SelectionDAG lowering.
 
-### 6.2 Trying the opt-in extension
+### 6.2 Measuring the pipelining extensions
+
+Speculative pipelining (2.3), shift recurrences (2.5) and toggles (2.6) were opt-in until 2026-12-21 and are now on by default. To measure them, compare with
 
 ```
--mllvm -riscv-ns-swp-toggles
+-mllvm -riscv-ns-disable-swp-speculative -mllvm -riscv-ns-disable-swp-shift-recurrences -mllvm -riscv-ns-disable-swp-toggles
 ```
 
-Speculative pipelining and shift recurrences were opt-in too until 2026-12-21; they are now on by default (2.3, 2.5). To measure them, compare with `-mllvm -riscv-ns-disable-swp-speculative -mllvm -riscv-ns-disable-swp-shift-recurrences`. Toggles have been measured only on ADPCM (2.6).
+or with one of them, as 2.5 and 2.6 did when the defaults changed.
 
 ### 6.3 A/B testing a flag in gem5
 

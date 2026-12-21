@@ -1,5 +1,7 @@
 # Toggles in branch condition pipelining (`-riscv-ns-swp-toggles`)
 
+**Status (2026-12-21):** on by default, and measured in gem5 (ADPCM decode −3.7% cycles, encode unchanged; the optimization guide, 2.6). The opt-in flag this record uses was replaced by `-riscv-ns-disable-swp-toggles`, which turns it off. The rest of this record describes the change as it was made, before any gem5 run.
+
 Record of the third change to `RISCVBranchConditionPipelining`: a condition on a value flipped every iteration (`x = !x`) can be computed ahead, and a counted loop whose conditions read nothing else is pipelined in place. Branch `swp-toggles`, on top of `non-spec` at `ded096df5f78` (changes 1 and 2, recorded in `swp-speculative.md` and `swp-shift-recurrences.md`). Written 2026-11-11.
 
 The change is verified through layer 3 of the earlier changes' five layers, plus an inspection of the MiBench ADPCM binaries. **Nothing was run in gem5**, so the gain in section 1 is the estimate from the gap analysis, not a result of this change. Section 9 lists what is left.

@@ -1,4 +1,4 @@
-; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-speculative-distance=9 -riscv-ns-swp-toggles -riscv-ns-disable-swp-speculative -stop-after=riscv-branch-condition-pipelining < %s | FileCheck %s
+; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-speculative-distance=9 -riscv-ns-disable-swp-speculative -stop-after=riscv-branch-condition-pipelining < %s | FileCheck %s
 ; RUN: llc -mtriple=riscv64 -O2 -stop-after=riscv-branch-condition-pipelining < %s | FileCheck %s --check-prefix=LOCAL-OFF
 ; RUN: llc -mtriple=riscv64 -O2 -riscv-ns-swp-distance=0 -stop-after=riscv-branch-condition-pipelining < %s | FileCheck %s --check-prefix=OFF
 ; RUN: llc -mtriple=riscv64 -mattr=+m -O2 -stop-after=riscv-loop-fission-decomposed-branch < %s -o /dev/null
