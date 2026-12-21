@@ -1,6 +1,10 @@
 # Non-Spec optimization guide
 
-What the Non-Spec compiler flags do, when to change them, and what to watch for. It covers `riscv-ns-*` options in `llvm/lib/Target/RISCV`, plus the two loop fission options that do not have that prefix, and the `-mtune=pbtb-o3` tuning (section 9). Originally written against `302081b0c246` (branch `call-target-hoisting`), 2026-11-12. Version promotion and branchless select coverage was added against `48bfcf153beb`, 2026-11-14, and `pbtb-o3` against `8f90da2b2365`, 2026-12-07.
+What the Non-Spec compiler flags do, when to change them, and what to watch for. It covers `riscv-ns-*` options in `llvm/lib/Target/RISCV`, plus the two loop fission options that do not have that prefix, and the `-mtune=pbtb-o3` tuning (section 9). Originally written against `302081b0c246` (branch `call-target-hoisting`), 2026-11-12. Version promotion and branchless select coverage was added against `48bfcf153beb`, 2026-11-14, and `pbtb-o3` against `8f90da2b2365`, 2026-12-07. Brought up to date 2026-12-20 against `2a1a1c9579fd` plus the condition queue cap at 63:
+- the B-register save fix and its pass (2.7, 4);
+- jumps to the next block are dropped at expansion (5.1);
+- the queue depth is 63 (3.1, 3.3);
+- the sha caveat (1.4), the gem5 recipe (6.3) and a new section on known issues (10).
 
 The other files in `ns-docs/` hold the design and measurements behind the newer options. This guide links to them and does not repeat them. The original example outputs in sections 2–5 came from the `llc-dev` build at `302081b0c246` and have not been regenerated for the newer defaults.
 
@@ -75,6 +79,7 @@ Everything is on by default except the three `-riscv-ns-swp-*` extensions (`spec
 | Before RA | Machine loop fission (`riscv-loop-fission-decomposed-branch`) | `RISCVLoopFission.cpp` | 3.2, 3.3 |
 | After RA | Pseudo expansion (`riscv-expand-pseudo`) | `RISCVExpandPseudoInsts.cpp` | 5.1 |
 | After RA | Branch setup hoisting and B-register hints (`riscv-branch-setup-hoisting`), then the B-register allocator | `RISCVBranchSetupHoisting.cpp` | 5.2 to 5.8 |
+| After the B-register allocator | Unused callee-saved B-register saves removed (`riscv-prune-branch-reg-saves`) | `RISCVPruneBranchRegSaves.cpp` | none (2.7, 4) |
 
 The order matters:
 
@@ -101,8 +106,9 @@ The order matters:
 | version promotion | `Number of loops versioned on a memory overlap check`, `Number of loops promoted without a runtime check`, `Number of memory locations kept in registers`, `Number of loop-invariant loads hoisted`, `Number of versioned loops whose check could not be built (the original loop always runs)` |
 | pipelining | `Number of loops whose conditions were pipelined`, `Number of branches given a condition queue`, `Number of loops without a trip count whose conditions were pipelined`, `Number of loops with a trip count whose toggle conditions were pipelined in place` |
 | machine fission | `Number of loops split into compute/consume pairs` |
-| pseudo expansion | `Number of jumps after a conditional PB moved to their own block` |
+| pseudo expansion | `Number of jumps after a conditional PB moved to their own block`, `Number of jumps to the next block removed instead of expanded`, `Number of hardware loops with more than one entry` |
 | hoisting | `Number of BMOV instructions able to be hoisted`, `Number of BMOVS hoisted less far to keep enough B-registers free`, `Number of branches given a preferred B-register`, `Number of hoist points rejected for running too often compared with a point the setup was already hoisted to` |
+| save pruning | `Number of callee-saved B-registers saved but never assigned` |
 
 IR fission has no counter. With `-debug-only`, it prints `fission: transformed <function> trip count <n>`.
 
@@ -113,7 +119,7 @@ so existing combines and native conditional instructions can still avoid branche
 **Static instruction counts are misleading here.** Most of these flags move instructions rather than add or remove them. For example, with `-riscv-ns-disable-branch-setup-hoisting`, `clamp_below` (below) still has 28 instructions, but two setups go back into the loop body. Compare committed instructions and cycles in gem5. Before you credit a flag with a change in cycles, rule out two things (`call-target-hoisting.md` 7.6 to 7.8, `setup-placement.md` 6):
 
 - gem5's fetch buffer is 16 bytes. Moving a hot loop by a few bytes changed cycles by up to 27% with the same committed instructions. Compare `simInsts` and `fetch.cacheLines` first.
-- `sha`'s cycles vary with memory-dependence prediction, so they can't be used.
+- Before gem5 `d10b1e27dc` (2026-12-13), `sha`'s cycles varied with code layout through gem5's store-set predictor, so they couldn't be used. The table it used was direct-mapped, untagged and indexed by `PC >> 2`, so moving code changed which loads aliased which stores. Since that commit, the table is 4,096 entries, 4-way, with 8-bit tags, indexed from PC bit 1, and the squash and release bugs are fixed. sha's cycles no longer depend on layout. Results from before it, for any program, are not comparable with results after it.
 
 ### 1.5 The examples
 
@@ -304,7 +310,9 @@ Loop for.body:
 
 Examples on `clamp_below`: `max-slice-size=1` gives `cannot compute ahead`, `max-loop-size=4` gives `loop is too large to duplicate`, `max-prologue-size=10` gives `2 iterations ahead`, and `max-function-branches=8` gives the missed remark.
 
-**Be careful raising `-riscv-ns-swp-max-function-branches`.** There are 32 B-registers. The B-register allocator runs after frame finalization and cannot spill. When a function uses more B-registers than can be assigned, the hoisting pass places the most frequently run branches first and moves the later branches' `bmovs` less far. Watch `Number of BMOVS hoisted less far to keep enough B-registers free` in `-stats`.
+**Be careful raising `-riscv-ns-swp-max-function-branches`.** There are 32 B-registers. The B-register allocator runs after frame finalization and cannot spill or copy one B-register into another. When a function uses more B-registers than can be assigned, the hoisting pass places the most frequently run branches first and moves the later branches' `bmovs` less far. Watch `Number of BMOVS hoisted less far to keep enough B-registers free` in `-stats`.
+
+If the allocator still runs out, the compile stops with an error that names the function (from `riscv-prune-branch-reg-saves`). It no longer crashes in the printer or in operand lowering.
 
 ---
 
@@ -395,6 +403,14 @@ Note there is no `riscv-ns-` prefix.
   | with the flag | `slli`, `add` (the end pointer) | `addi`, `addi`, `bmovc_beq b2, a0, a2`, `pb b2` |
 
 - **Cost in a loop with a call:** the loop's B-register has to survive the call, so it is a callee-saved one (B24 to B31), which the prologue saves with `bpush` and the epilogue restores with `bpop`. In `relax` (5.1), that is `bpush b24, 0(sp)` with a 48-byte slot.
+- **How many are saved** (since `f8bdb436cf9d`, 2026-12-12):
+  - The frame is laid out before the B-registers are allocated, and hoisting can later bring loop setups together. So the prologue saves an upper bound: one callee-saved B-register for each hardware loop or queue whose loop contains a call, up to the 8 free ones.
+  - After the B-register allocator, `RISCVPruneBranchRegSaves` deletes the `bpush`/`bpop` of each saved register the allocator did not use. The 48-byte slot stays, since the frame is already laid out.
+  - Hoisting does not use the spare registers, so its decisions are the same as before.
+  - Cost: stack only, for example 240 bytes in bitcount's `main`. A frame that grows past 2 KiB needs one more instruction to adjust `sp`.
+  - Before this fix, two such loops whose setups hoisting moved into the same block crashed the compiler ("Unhandled encodeInstruction length", or "lowerOperand: unknown operand type"): susan, djpeg, lame and ghostscript sources.
+- **More than 8 nested counted loops around a call** still stop the compile ("only 8 callee-saved branch registers"; section 10).
+- **Loops with two entries:** block placement can tail-duplicate a hardware loop's header into both its preheader and its latch. Since `3e025fdf086c`, pseudo expansion pairs such a loop with its setup (counter `Number of hardware loops with more than one entry`); before, it stopped with "has no PseudoLoopSetup of its own".
 - **Interplay:** the kernel and drain loops from pipelining become hardware loops, and machine fission (3.2) needs hardware loops.
 
 ---
@@ -443,6 +459,13 @@ The examples in this section use `-riscv-ns-disable-software-pipelining` to keep
 
 - **Measured** (`setup-placement.md` 6): committed instructions fell in dijkstra (-5.18%), stringsearch (-3.32%), qsort (-2.92%) and bitcount (-2.08%). Cycles moved by about 1% or less.
 - **Don't use it with `-verify-machineinstrs`.** The verifier fails with `Non-terminator instruction after the first terminator`, because between pseudo expansion and hoisting the setup sits after the conditional `pb`. That was also the behavior before splitting was added.
+
+**Jumps to the next block (always on, no flag; `8619bbd2f20d`, 2026-12-13).**
+- Block placement can't delete the jump after a hardware loop, because `analyzeBranch` refuses `PseudoLoopEnd` + `PseudoBR`. So after placing the jump's target right behind it, the jump stayed: a `bmovs`, a `bmovt` and a `pb` that do nothing.
+- `RISCVExpandPseudo` now erases a `PseudoBR` that ends its block and targets the next block, instead of expanding it. No later pass reorders blocks.
+- In MiBench this removes 1,737 jumps, 1,701 of them right after a hardware loop's `pb`: 5,211 instructions, 0.5% of the code.
+- The counter is `Number of jumps to the next block removed instead of expanded`.
+- **Left:** about half of the hardware loops still end in a jump to a block that is not next. Removing those needs `analyzeBranch` to understand loop ends. In gem5 they are under 0.6% of committed `pb`s in most programs, and at most 2.4% (fft).
 
 ### 5.2 `-riscv-ns-disable-branch-setup-hoisting`
 
@@ -493,7 +516,7 @@ The examples in this section use `-riscv-ns-disable-software-pipelining` to keep
 ### 5.6 `-riscv-ns-disable-call-target-hoisting`
 
 - **Default:** off, so call-target hoisting is on.
-- **What the default does:** for a direct call, tail call or long jump, the target is `auipc rX, f` followed by `bmovt b, rX`, and the two move as one. They have to, because the `auipc`'s `R_RISCV_CALL_PLT` relocation also patches the instruction after it.
+- **What the default does:** for a direct call, tail call or long jump, the target is `auipc rX, %call_plt(f)` followed by `bmovtr b, rX` (the register form of `bmovt`, printed as `bmovtr` since `2a1a1c9579fd`), and the two move as one. They have to, because the `auipc`'s `R_RISCV_CALL_PLT` relocation also patches the instruction after it.
 - **With the flag,** the pair stays right before the call.
 - **Where a pair stops:**
   - at an instruction that reads or writes `rX`, which keeps it below `sd ra` and below an earlier call;
@@ -562,8 +585,11 @@ So far, the first two have been measured together on bitcount (1.77× vanilla, f
 
 ### 6.3 A/B testing a flag in gem5
 
-- In the verification repo (`~/drive1/verif`), add a config that passes the `-mllvm` flag, rather than keeping a second compiler build.
-- After rebuilding `clang-dev`, rebuild MiBench with `--force`. Its make-based workloads are not stamped with the compiler, so they otherwise report that they are up to date.
+In the non-spec workspace (its README has the details):
+- Add a configuration to `config/toolchains.toml` that copies an `ns-*` one and adds the flag to its `flags` (`"-mllvm", "-riscv-ns-..."`). Don't keep a second compiler build for it.
+- `mibench build <config> [program...]` compiles every source again on each build, so a rebuilt compiler is always picked up. The old verification repo's stale-binary problem (`call-target-hoisting.md` 8) does not apply.
+- `mibench run <config> <run>` simulates; `mibench check` compares outputs with another configuration. `check` doesn't yet mask elapsed times and paths (bitcount, sphinx, pgp), so read what it reports.
+- gem5's settings come from the gem5 repository (`pbtb/configs/pbtb`).
 - Compare committed instructions first, then cycles (1.4).
 
 ### 6.4 Narrowing down a miscompile
@@ -637,3 +663,40 @@ handling, tests and the recorded GSM result.
 
 See [pbtb-o3.md](pbtb-o3.md) for the measurements, the A/B results and
 [`pbtb-o3-microbench.py`](pbtb-o3-microbench.py), which re-measures the core.
+
+## 10. Known issues and limits
+
+Found while checking every MiBench source and reading each pass (2026-12-11 to 2026-12-13). With the fixes above, all 779 MiBench sources compile with `-verify-machineinstrs`, and no compiled object contains an ordinary branch.
+
+**Reproduced, not fixed** (none of them occurs in MiBench at `-O3`):
+
+| What | When | Where |
+|---|---|---|
+| Every compare-and-swap and sub-word atomic asserts (`tieOperands`): atomic expansion adds `b0` as a use, not a def. Its LR/SC loops would also be ordinary branches. | any `cmpxchg` or sub-word atomic in IR (musl uses inline assembly instead) | `RISCVExpandAtomicPseudoInsts.cpp` |
+| The machine outliner builds `PseudoCALLReg $x5`, and expansion asserts `Ra == X1` | `-Oz` | outliner hooks in `RISCVInstrInfo.cpp`, `expandCall` |
+| More than 8 nested counted loops around a call: fatal error "only 8 callee-saved branch registers" | 9 or more nested hardware loops whose innermost contains a call | `RISCVFrameLowering::determineCalleeSaves` |
+
+**Latent** (the code allows it, but nothing in MiBench reaches it):
+
+| What | Where |
+|---|---|
+| Branch reach is never checked: `isBranchOffsetInRange` is always true. A conditional `pb` farther than ±1 MiB from its setup is an assembler error, and a far `PseudoBR` reaches `llvm_unreachable` in `insertIndirectBranch`. | `RISCVInstrInfo.cpp` |
+| A block whose only terminator is `PseudoLoopEnd` makes `analyzeBranch` read operands it doesn't have (an assertion in `parseCondBranch`). Today a loop end is always followed by a `PseudoBR`, so it doesn't happen. | `RISCVInstrInfo::analyzeBranch` |
+| `PseudoBRIND` drops its immediate offset when expanded. | `RISCVExpandPseudoInsts.cpp` |
+| Ordinary base-ISA branches are still built by stack-clash probing (`emitDynamicProbedAlloc`, `emitStackProbeInline`), RV32's `emitReadCounterWidePseudo`, `optimizeCondBranch` (a real `BEQ`) and a vendor-extension select. | `RISCVISelLowering.cpp`, `RISCVFrameLowering.cpp`, `RISCVInstrInfo.cpp` |
+| `RISCVRedundantCopyElimination` matches only real `BEQ`/`BNE`, so it never fires. | `RISCVRedundantCopyElimination.cpp` |
+
+**Fixed** (for reference):
+
+| What | Commit |
+|---|---|
+| A B-register `COPY` reached the printer, or a B-register spill reached operand lowering, when hoisting brought two call-crossing loops together (susan, djpeg, lame, ghostscript) | `f8bdb436cf9d` (4) |
+| `llvm.floor`/`ceil`/`trunc`/`round` without Zfa built a plain `BEQ`, and block placement then crashed in `reverseBranchCondition` | `0afa4c76882c` |
+| Hardware loops with two entries after tail duplication | `3e025fdf086c` (4) |
+| Jumps to the next block left after hardware loops | `8619bbd2f20d` (5.1) |
+| Fission filled queues 64 deep, but a branch register holds 63 (wrong output in cjpeg; a gem5 panic in lame and cjpeg) | the queue cap (3.3) |
+| lld: a call farther than ±1 MiB, or one that stops shrinking, reached `llvm_unreachable` in `relaxCall`, so ghostscript did not link. The `auipc`+`bmovt` pair is now left unrelaxed. | `57ddccece1cb` (Mitchell) |
+| Disassembled pb code did not assemble back: a call's `auipc` printed as a bare symbol, and the register and label forms of `bmovs`/`bmovt` shared one mnemonic. Calls now print `%call_plt(f)`, and the register forms are `bmovsr`/`bmovtr`. | `2a1a1c9579fd` (Mitchell) |
+
+**Not a compiler bug, but it shows in binaries:** musl's `a_cas_p` and `__clone` are hand-written assembly with ordinary branches, and `a_cas` uses `b30`/`b31` without saving them.
+

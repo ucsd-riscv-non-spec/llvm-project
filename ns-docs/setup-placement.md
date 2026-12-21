@@ -165,6 +165,9 @@ The baseline (`bse`) and change-3 (`on3`) builds of musl, compiler-rt and the 8 
 | sha | +0.25% | -5.51% (unreliable) |
 
 - sha's memory-dependence prediction varies with timing, so its cycles are not used.
+  Found 2026-12-13: the cause was code layout, not timing. gem5's stock store-set table was
+  direct-mapped, untagged and indexed by `PC >> 2`, so moving code changed which loads aliased which
+  stores. Fixed in gem5 `d10b1e27dc`; see the optimization guide, 1.4.
 - These programs are mostly limited by pb dispatch stalls, not by instruction count, so a few percent fewer instructions move cycles by about 1% at most.
 - These builds are not loop-aligned (`-falign-loops`): moving code by a few bytes can change cycles by more than these differences.
 

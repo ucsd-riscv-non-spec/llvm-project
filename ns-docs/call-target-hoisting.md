@@ -245,6 +245,9 @@ Of the 66 workloads, 56 were attempted and 37 exit with status 0 under all three
 
 - -17.8% (small) and -2.6% (large): the same 963,000 cycles in both, with identical instruction counts, fetch buffers and mispredicts.
 - `MemDepUnit__0.conflictingLoads` goes from 1,185,968 to 640,330 in the small run. This is the memory-dependence predictor varying with timing, for which `setup-placement.md` already sets `sha`'s cycles aside.
+  Found 2026-12-13: the cause was code layout, not timing. gem5's stock store-set table was
+  direct-mapped, untagged and indexed by `PC >> 2`, so moving code changed which loads aliased which
+  stores. Fixed in gem5 `d10b1e27dc`; see the optimization guide, 1.4.
 
 ### 7.9 `typeset`
 
