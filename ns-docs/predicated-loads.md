@@ -5,9 +5,9 @@ A load that does nothing when its predicate register is zero. It lets branch con
 **Status (2026-12-21):**
 - **Done:**
   - the assembler, disassembler and printer (the MC layer, section 2);
-  - an IR intrinsic, `llvm.riscv.ns.pred.load`, and its instruction selection (section 6).
-- **Next:** the use in branch condition pipelining.
-- **So far no pass generates the intrinsic.** The instructions come only from assembly or from IR that calls it.
+  - an IR intrinsic, `llvm.riscv.ns.pred.load`, and its instruction selection (section 6);
+  - its use in branch condition pipelining: chases (`p = p->next`) and the loads of conditions computed ahead in loops without a trip count that run while the chased pointer is non-null, predicated with `.nz` (section 7).
+- **Not yet:** other chase loops (a validity bit), loops that scan memory (`while (*s) s++`), multi-exit searches, and the if-conversion of conditional loads.
 
 gem5 implements them (O3 CPU) since `1ed42ea424` on `jv-pbtb`.
 
@@ -189,3 +189,76 @@ How the IR layer was checked (2026-12-21):
   - `ld.p` offsets in multiples of 4; the `lwu.p` pattern on the wrong width;
   - the intrinsic `speculatable`.
 - **On gem5:** a test program whose predicated loads come from this selection (every width and extension, on and off with faulting bases, chase steps past a list's end, a run-ahead walk) gives the C reference's result in all 464 checks. gem5 committed exactly the predicted number of predicated loads (688) and of loads that were off (187).
+
+## 7. Use in branch condition pipelining
+
+`RISCVBranchConditionPipelining` (see its file comment, and [swp-speculative.md](swp-speculative.md) for loops without a trip count) uses predicated loads when the subtarget has `xnspload`, unless `-riscv-ns-disable-pred-loads` is given. With the flag, or without the feature, the pass behaves exactly as before.
+
+### 7.1 What is new
+
+Before, a loop without a trip count was pipelined (in place, speculatively) only if every instruction of its conditions was safe to execute for any iteration, and no load is. Two things now change that:
+
+- **A chase is a new kind of recurrence:** a header phi whose next value is a load through itself at a constant offset (`p = p->next`), `InductionVar::ChaseLoad`.
+  - It is computed ahead by a **run-ahead copy**: a new header phi holding the chase's value D iterations ahead.
+  - The preheader takes D steps, and each iteration one more, like the `tail_pD` kernels of the gem5 tests. D is 1 by default (7.2).
+  - When a condition loads the chase's next pointer itself (dijkstra's `while (q->qNext)`), that load is the step, so nothing is loaded twice.
+- **A load in a condition computed ahead becomes `llvm.riscv.ns.pred.load`.** It is on only if its iteration really runs, and then it reads exactly what that iteration reads.
+  - Loops whose conditions load memory but chase nothing (scans) are still rejected, as before. Their loads are independent today, and a predicate would chain them; they need their own design.
+
+### 7.2 The predicate (`planPredicatedLoads`)
+
+| Kind | When | Each load is predicated on | Cost per step |
+|---|---|---|---|
+| `.nz` (`NonNull`) | The loop runs exactly while a chase is non-null: its latch, its only exit, continues iff the chase load gave a non-null pointer (`while (q->next) q = q->next`). | The pointer it loads through: the chase itself, or the result of another load of the same condition. | None: `ld.nz` |
+
+Why it is safe:
+- An off load returns 0, so once a pointer of the run-ahead copy is null, everything loaded through it stays null.
+- So a non-null pointer in iteration J means every step before it was on and read the program's own values. Its iteration then runs, because the loop continues while the chase is non-null, and the loads of a condition run in every iteration.
+
+Rejected, each with a missed remark (`PredLoadsUnsafe`):
+- loads but no chase (scans);
+- a chase loop that does not run exactly while the chase is non-null (lout's `Child()`, circular lists, key searches; a validity bit would cover these);
+- a second chase in a `.nz` loop;
+- a load through another pointer in a `.nz` loop;
+- a load type the intrinsic does not return (float).
+
+A store that may write what the conditions or the run-ahead steps read stops the branch, as for any load (`findSafeDistance` now also checks the chase loads).
+
+**Distance.** Every branch that needs the chase gets the same distance, `-riscv-ns-swp-pred-load-distance` (default **1**, at most the speculative distance). The loop's other branches keep theirs (4 by default). Why 1:
+- A run-ahead copy is as serial as the chase itself: each step loads through the one before. Running it further ahead hides nothing more. dijkstra's walk gains the same at D = 1, 2 and 4 (and the gem5 test walk at D = 1 to 16).
+- Each entry pays for D steps before the loop, which a loop of few iterations per entry never recovers.
+
+### 7.3 Example
+
+dijkstra's `while (qLast->qNext) qLast = qLast->qNext;` at the default D = 1 (MiBench `dijkstra`, `enqueue` and its two copies inlined in `dijkstra()`; M2's hand-written `tail_p1`):
+
+```
+        ld.nz     a2, 16(a1)          # preheader: 1 step, 1 condition
+        bmovc_bne b3, a2, zero
+loop:   mv        a3, a1
+        ld.nz     a2, 16(a2)          # the run-ahead copy, 2 nodes ahead
+        ld        a1, 16(a1)          # the program's own step
+        bmovc_bne b3, a2, zero        # condition of iteration k + 1
+        pb        b3                  # condition of iteration k
+```
+
+At D = 4 the preheader has 4 `ld.nz` + `bmovc_bne` pairs and the run-ahead copy loads 5 nodes ahead.
+
+### 7.4 Tests
+
+| Test | Checks |
+|---|---|
+| `CodeGen/RISCV/ns-branch-condition-pipelining-chase.ll` | `.nz`: the walk (IR and assembly, at D = 2 and at the default 1), two branches sharing one run-ahead copy, a loop whose counter branch keeps the speculative distance while its walk gets 1; rejected: a scan, a store that may clobber the chase, a store that may write only the next pointers, a float load, a load through a global, lout's `Child()` and a loop that continues while its next pointer is null (no non-null exit); nothing changes without the feature or with the flag |
+
+### 7.5 How it was checked (2026-12-21)
+
+- **Lit:** `CodeGen/RISCV` + `MC/RISCV` fail the same 1,714 tests by name as before.
+- **Mutations:** 7 deliberate breakages, each caught by the test above: the `.nz` predicate on the address instead of the base; the exit direction ignored; `.nz` roots unchecked; chase loads not memory-checked; the flag or the feature ignored; the distance option ignored.
+- **Nothing changes with the flag:** with `-riscv-ns-disable-pred-loads`, every MiBench, musl and compiler-rt object is byte-identical to the compiler without this change.
+- **On gem5:**
+  - **A test program:** dijkstra's walk as C, compiled by this pass, with poisoned pointers past every list's end. It gives the right result in every check, at D = 1 (the default), 2, 3 and 4.
+  - **Exact counts:** gem5 commits exactly the predicated loads, and the off ones, that the pipelining's shape predicts.
+- **Address audits** (gem5 execution traces, at D = 4):
+  - **The test program:** every address a predicated load reads while on is read by the same program built without predicated loads.
+  - **A 2M-cycle window of dijkstra:** the same holds against the program's own loads (153,980 loads).
+- **Performance:** the optimization guide's 2.9.
