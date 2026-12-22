@@ -68,9 +68,10 @@
 // The chase is computed ahead by a run-ahead copy of the pointer, D steps
 // ahead: D steps in the preheader, then one per iteration. D is
 // -riscv-ns-swp-pred-load-distance (default 1), as a chase stays serial
-// however far ahead it runs. Every load of a condition computed ahead is
-// predicated so that it is on only if its iteration runs, and then reads
-// exactly what that iteration reads:
+// however far ahead it runs. At distance 1 the program's own step takes the
+// run-ahead copy's value instead of loading it again. Every load of a
+// condition computed ahead is predicated so that it is on only if its
+// iteration runs, and then reads exactly what that iteration reads:
 //  - in a loop that runs exactly while the chased pointer is non-null
 //    (while (p->next) p = p->next), on the pointer it loads through, which
 //    stays null once a load is off (ld.nz);
@@ -1772,14 +1773,17 @@ void RISCVBranchConditionPipelining::transformLoopInPlace(LoopPlan &P) {
         ChaseDistance = PB.Distance;
       }
   // With a validity bit, Valids[J] is iteration J's: iteration 0 always runs,
-  // and iteration J + 1 runs if iteration J does and its latch continues.
+  // and iteration J + 1 runs if iteration J does and its latch continues. The
+  // bit is an XLen integer, 0 or 1, so that it is a predicate as it is: an i1
+  // carried around the loop would be zero-extended at every load.
   const bool UseValid = P.Pred == LoopPlan::PredKind::Valid;
   BranchInst *LatchBr = cast<BranchInst>(P.Latch->getTerminator());
   const bool ContinuesOnTrue = LatchBr->getSuccessor(0) == P.Header;
-  SmallVector<WeakTrackingVH, 8> Valids = {WeakTrackingVH(B.getTrue())};
+  SmallVector<WeakTrackingVH, 8> Valids = {
+      WeakTrackingVH(ConstantInt::get(XLenTy, 1))};
   auto NextValid = [&](Value *V, Value *Cond, const Twine &Name) {
     Value *Continues = ContinuesOnTrue ? Cond : B.CreateNot(Cond);
-    return B.CreateAnd(V, Continues, Name);
+    return B.CreateAnd(V, B.CreateZExt(Continues, XLenTy), Name);
   };
   auto ValidOf = [&](unsigned J) -> Value * {
     if (!UseValid || J >= Valids.size())
@@ -1843,7 +1847,7 @@ void RISCVBranchConditionPipelining::transformLoopInPlace(LoopPlan &P) {
   }
   PHINode *ValidAhead = nullptr;
   if (UseValid) {
-    ValidAhead = PHINode::Create(B.getInt1Ty(), 2, "valid.ahead");
+    ValidAhead = PHINode::Create(XLenTy, 2, "valid.ahead");
     ValidAhead->insertBefore(P.Header->begin());
     ValidAhead->addIncoming(ValidOf(ChaseDistance), P.Preheader);
   }
@@ -1892,6 +1896,19 @@ void RISCVBranchConditionPipelining::transformLoopInPlace(LoopPlan &P) {
     assert(ValidNext && "validity bit without the latch's condition");
     ValidAhead->addIncoming(ValidNext, P.Latch);
   }
+  // At distance 1, the program's own step loads, in iteration J, what the
+  // run-ahead copy loaded in iteration J - 1 (or the preheader): the same
+  // address, which no store of the loop changes in between
+  // (findSafeDistance), and a load that was on, as iteration J runs. So the
+  // program's chase takes the run-ahead copy's value and its own load goes,
+  // which costs at most a register copy. At a larger distance the value would
+  // have to be carried through more phis, each a copy, so the load stays.
+  if (ChaseDistance == 1)
+    for (auto &[Idx, A] : Ahead) {
+      LoadInst *Step = P.IVs[Idx].ChaseLoad;
+      Step->replaceAllUsesWith(A);
+      RecursivelyDeleteTriviallyDeadInstructions(Step);
+    }
   // A condition the loop still uses elsewhere is left in place.
   RecursivelyDeleteTriviallyDeadInstructionsPermissive(OldConds);
   P.Latch->getTerminator()->setMetadata(

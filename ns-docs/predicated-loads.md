@@ -157,7 +157,10 @@ The combine also makes two choices:
 - **The extension:**
   - a full-width result has none (`ld.p`, or `lw.p` on RV32);
   - otherwise it is what LLVM picks for a base load whose extension doesn't matter (`lbu` for bytes, `lh`/`lw` otherwise);
-  - unless every user of the value is a `zext` (`lhu.p`, `lwu.p`) or every user a `sext` (`lb.p`).
+  - unless every user of the value is a `zext` (`lhu.p`, `lwu.p`) or every user a `sext` (`lb.p`);
+  - an equality comparison (`icmp eq`/`ne`) counts as neither, because type legalization extends both of its operands
+    the same way. So a byte that pipelining's validity bit tests for zero and its push sign-extends is `lb.p`, with no
+    `slli`/`srai` after it.
 - **Constant predicates:** a constant 0 becomes the value 0, with no load. Any other constant becomes an ordinary load.
   `combineNSPredLoad` does the same for a node whose predicate becomes constant only later, such as a chase step from
   a pointer that another predicated load has just folded to NULL.
@@ -202,6 +205,11 @@ Before, a loop without a trip count was pipelined (in place, speculatively) only
   - It is computed ahead by a **run-ahead copy**: a new header phi holding the chase's value D iterations ahead.
   - The preheader takes D steps, and each iteration one more, like the `tail_pD` kernels of the gem5 tests. D is 1 by default (7.2).
   - When a condition loads the chase's next pointer itself (dijkstra's `while (q->qNext)`), that load is the step, so nothing is loaded twice.
+  - **At D = 1 the program's own step goes too.** In iteration J it would load what the run-ahead copy loaded in
+    iteration J − 1 (or the preheader): the same address, which no store of the loop changes in between
+    (`findSafeDistance`), with a load that was on, since iteration J runs. So the program's chase takes the run-ahead
+    copy's value, and its load is deleted; at most a register copy remains. At a larger D the value would have to be
+    carried through D − 1 more phis, each a copy, so the load stays there.
 - **A load in a condition computed ahead becomes `llvm.riscv.ns.pred.load`.** It is on only if its iteration really runs, and then it reads exactly what that iteration reads.
   - Loops whose conditions load memory but chase nothing (scans) are still rejected, as before. Their loads are independent today, and a predicate would chain them; they need their own design.
 
@@ -210,14 +218,14 @@ Before, a loop without a trip count was pipelined (in place, speculatively) only
 | Kind | When | Each load is predicated on | Cost per step |
 |---|---|---|---|
 | `.nz` (`NonNull`) | The loop runs exactly while a chase is non-null: its latch, its only exit, continues iff the chase load gave a non-null pointer (`while (q->next) q = q->next`). | The pointer it loads through: the chase itself, or the result of another load of the same condition. | None: `ld.nz` |
-| Validity bit (`Valid`) | Any other loop with a chase whose latch condition can itself be computed ahead (lout's circular `l != entry`, `Child()`'s `type(y) == LINK`, key searches). | `v(J)`, with `v(0) = 1` and `v(J+1) = v(J) & (the latch continues in iteration J)`. It is carried by a second run-ahead phi and updated from the latch's condition computed ahead. | `and` (+ `snez`) on the chain |
+| Validity bit (`Valid`) | Any other loop with a chase whose latch condition can itself be computed ahead (lout's circular `l != entry`, `Child()`'s `type(y) == LINK`, key searches). | `v(J)`, with `v(0) = 1` and `v(J+1) = v(J) & (the latch continues in iteration J)`. It is carried by a second run-ahead phi and updated from the latch's condition computed ahead. It is an XLen integer, 0 or 1, so that it is a predicate as it is: an `i1` carried around the loop would be zero-extended (`andi`) at every load. | `and` (+ `snez`) on the chain |
 
 Why each is safe:
 - **`.nz`:**
   - An off load returns 0, so once a pointer of the run-ahead copy is null, everything loaded through it stays null.
   - So a non-null pointer in iteration J means every step before it was on and read the program's own values. Its iteration then runs, because the loop continues while the chase is non-null, and the loads of a condition run in every iteration.
 - **Validity bit:** `v(J)` is exactly "iteration J runs", by induction from `v(0) = 1`, since the latch is the loop's only exit.
-- **Iteration 0's loads** are predicated on the constant `true`. Selection then emits ordinary loads, because iteration 0 always runs.
+- **Iteration 0's loads** are predicated on the constant 1. Selection then emits ordinary loads, because iteration 0 always runs.
 
 Rejected, each with a missed remark (`PredLoadsUnsafe`):
 - loads but no chase (scans);
@@ -237,23 +245,27 @@ A store that may write what the conditions or the run-ahead steps read stops the
 dijkstra's `while (qLast->qNext) qLast = qLast->qNext;` at the default D = 1 (MiBench `dijkstra`, `enqueue` and its two copies inlined in `dijkstra()`; M2's hand-written `tail_p1`):
 
 ```
-        ld.nz     a2, 16(a1)          # preheader: 1 step, 1 condition
-        bmovc_bne b3, a2, zero
-loop:   mv        a3, a1
-        ld.nz     a2, 16(a2)          # the run-ahead copy, 2 nodes ahead
-        ld        a1, 16(a1)          # the program's own step
-        bmovc_bne b3, a2, zero        # condition of iteration k + 1
+        ld.nz     a3, 16(a2)          # preheader: 1 step, 1 condition
+        bmovc_bne b3, a3, zero
+loop:   mv        a4, a2              # q, kept for after the loop
+        mv        a2, a3              # the program's step: the run-ahead copy's value
+        ld.nz     a3, 16(a3)          # the run-ahead copy, 2 nodes ahead
+        bmovc_bne b3, a3, zero        # condition of iteration k + 1
         pb        b3                  # condition of iteration k
 ```
 
-At D = 4 the preheader has 4 `ld.nz` + `bmovc_bne` pairs and the run-ahead copy loads 5 nodes ahead.
+The second `mv` was an `ld a2, 16(a2)` (the program's own step) before the step was taken from the run-ahead copy. At
+D = 4 the preheader has 4 `ld.nz` + `bmovc_bne` pairs, the run-ahead copy loads 5 nodes ahead, and the program's own
+step stays a load.
 
 ### 7.4 Tests
 
 | Test | Checks |
 |---|---|
-| `CodeGen/RISCV/ns-branch-condition-pipelining-chase.ll` | `.nz`: the walk (IR and assembly, at D = 2 and at the default 1), two branches sharing one run-ahead copy, a loop whose counter branch keeps the speculative distance while its walk gets 1; rejected: a scan, a store that may clobber the chase, a store that may write only the next pointers, a float load, a load through a global; nothing changes without the feature or with the flag |
-| `CodeGen/RISCV/ns-branch-condition-pipelining-validity.ll` | the validity bit (at D = 2, and a key search at the default 1): a circular list (exit on true), a key search (continue on true), lout's `Child()`, a chase step that no condition loads, a loop that continues while the next pointer is null; rejected: a latch that cannot be computed ahead, a latch loading a float, a store that may write only the next pointers |
+| `CodeGen/RISCV/ns-branch-condition-pipelining-chase.ll` | `.nz`: the walk (IR and assembly, at D = 2, where the program's own step stays a load, and at the default 1, where it takes the run-ahead copy's value), two branches sharing one run-ahead copy, a loop whose counter branch keeps the speculative distance while its walk gets 1; rejected: a scan, a store that may clobber the chase, a store that may write only the next pointers, a float load, a load through a global; nothing changes without the feature or with the flag |
+| `CodeGen/RISCV/ns-branch-condition-pipelining-validity.ll` | the validity bit as an XLen integer (at D = 2; and at the default 1, a key search in IR and assembly, whose chase and step load are gone, and `Child()` in assembly: `lb.p`, no `andi`, no `slli`/`srai`, no step load): a circular list (exit on true), a key search (continue on true), lout's `Child()`, a chase step that no condition loads, a loop that continues while the next pointer is null; rejected: a latch that cannot be computed ahead, a latch loading a float, a store that may write only the next pointers |
+
+| `CodeGen/RISCV/ns-pred-load.ll` (the end) | the extension choice with an equality user: a byte tested for zero and sign-extended is `lb.p`; with a signed comparison instead it stays `lbu.p`; a halfword tested for equality and zero-extended is `lhu.p` |
 
 ### 7.5 How it was checked (2026-12-21)
 
@@ -272,3 +284,11 @@ At D = 4 the preheader has 4 `ld.nz` + `bmovc_bne` pairs and the run-ahead copy 
   - **The test program:** every address a predicated load reads while on is read by the same program built without predicated loads.
   - **A 2M-cycle window of dijkstra:** the same holds against the program's own loads (153,980 loads).
 - **Performance:** the optimization guide's 2.9.
+- **The cleanup** (step from the run-ahead copy at D = 1, the bit as an XLen integer, equality users neutral;
+  2026-12-21 night):
+  - lit: the same 1,714 failures by name;
+  - 18 mutations caught: the 13 above, plus the step taken at any distance, the step not taken, the step taken one
+    iteration too far ahead, every comparison neutral, and none neutral;
+  - nothing changes with the flag: every object identical, apart from lout's and sphinx's build dates;
+  - the test program on gem5: 256 checks at D = 1 to 4, with exactly the predicted predicated loads (on and off),
+    unchanged, as the step it removes was an ordinary load.

@@ -81,7 +81,9 @@
 ; CHECK-NEXT:    br i1 %6, label %exit, label %loop
 
 ; At the default distance, 1, one step in the preheader: the hand-pipelined
-; tail_p1 of the gem5 tests.
+; tail_p1 of the gem5 tests. The program's own step is gone: at distance 1 the
+; run-ahead copy already holds the next pointer (loaded one iteration earlier,
+; or in the preheader), so q takes it, and only the predicated load remains.
 ; DEFAULT-LABEL: define ptr @tail(
 ; DEFAULT:       entry:
 ; DEFAULT-NEXT:    call void @llvm.riscv.ns.cond.init(i32 0)
@@ -93,14 +95,22 @@
 ; DEFAULT-NEXT:    br label %loop
 ; DEFAULT:       loop:
 ; DEFAULT-NEXT:    %q.ahead = phi ptr [ %next.swp0, %entry ], [ %next.ahead, %loop ]
+; DEFAULT-NEXT:    %q = phi ptr [ %head, %entry ], [ %q.ahead, %loop ]
+; DEFAULT-NEXT:    %a.ahead = getelementptr i8, ptr %q.ahead, i64 16
+; DEFAULT-NEXT:    %2 = ptrtoint ptr %q.ahead to i64
+; DEFAULT-NEXT:    %next.ahead = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 %a.ahead, i64 %2)
+; DEFAULT-NEXT:    %3 = ptrtoint ptr %next.ahead to i64
+; DEFAULT-NEXT:    call void @llvm.riscv.ns.cond.push.i64(i32 0, i32 32, i64 %3, i64 0)
+; DEFAULT-NEXT:    %4 = call i1 @llvm.riscv.ns.cond.pop(i32 0)
+; DEFAULT-NEXT:    br i1 %4, label %exit, label %loop
 ; DEFASM-LABEL: tail:
 ; DEFASM:         ld.nz [[A:a[0-9]]], 16(a0)
 ; DEFASM-NEXT:    bmovc_bne [[B:b[0-9]+]], [[A]], zero
 ; DEFASM-NEXT:  .LBB0_1:
 ; DEFASM-NEXT:    # =>This Inner Loop Header: Depth=1
 ; DEFASM-NEXT:    mv {{a[0-9]}}, a0
+; DEFASM-NEXT:    mv a0, [[A]]
 ; DEFASM-NEXT:    ld.nz [[A]], 16([[A]])
-; DEFASM-NEXT:    ld a0, 16(a0)
 ; DEFASM-NEXT:    bmovc_bne [[B]], [[A]], zero
 ; DEFASM-NEXT:  .Lns_q_0:
 ; DEFASM-NEXT:    pb [[B]]

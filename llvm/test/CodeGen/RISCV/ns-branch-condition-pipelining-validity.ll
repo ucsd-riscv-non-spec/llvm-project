@@ -13,14 +13,19 @@
 ; RUN: llc -mtriple=riscv64 -mattr=+xnspload -O2 \
 ; RUN:   -stop-after=riscv-branch-condition-pipelining < %s \
 ; RUN:   | FileCheck %s --check-prefix=DEFAULT
+; RUN: llc -mtriple=riscv64 -mattr=+xnspload -O2 < %s \
+; RUN:   | FileCheck %s --check-prefix=DEFASM
 
 ; [Non-Spec] Chase loops that do not run exactly while the chased pointer is
 ; non-null: every load computed ahead is predicated on a validity bit,
 ; v(0) = 1 and v(J+1) = v(J) & (the latch continues in iteration J), carried
 ; by a run-ahead phi next to the chase's, from the latch's condition computed
-; ahead. Iteration 0 always runs, so its loads are predicated on true. The
-; distance is 1 by default (DEFAULT below); most checks use 2 to show the bit
-; carried through the preheader.
+; ahead. Iteration 0 always runs, so its loads are predicated on 1. The bit is
+; an XLen integer, 0 or 1, so that it is a predicate as it is (an i1 carried
+; around the loop would be zero-extended at every load). The distance is 1 by
+; default (DEFAULT and DEFASM below); most checks use 2 to show the bit carried
+; through the preheader. At distance 1 the program's own chase step is gone:
+; the run-ahead copy already holds the next pointer.
 
 ; OFF-NOT: llvm.riscv.ns.pred.load
 ; OFF-NOT: llvm.riscv.ns.cond
@@ -39,22 +44,25 @@
 ; it is false.
 ; CHECK-LABEL: define i64 @circular(
 ; CHECK:       loop.preheader:
-; CHECK:         %next.swp0 = call ptr @llvm.riscv.ns.pred.load.p0.i1(ptr align 8 %na.swp0, i1 true)
+; CHECK:         %next.swp0 = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 %na.swp0, i64 1)
 ; CHECK-NEXT:    %done.swp0 = icmp eq ptr %next.swp0, %sentinel
 ; CHECK-NEXT:    [[C0:%.*]] = xor i1 %done.swp0, true
-; CHECK-NEXT:    %valid.swp1 = and i1 true, [[C0]]
-; CHECK:         %next.swp1 = call ptr @llvm.riscv.ns.pred.load.p0.i1(ptr align 8 %na.swp1, i1 %valid.swp1)
+; CHECK-NEXT:    [[Z0:%.*]] = zext i1 [[C0]] to i64
+; CHECK-NEXT:    %valid.swp1 = and i64 1, [[Z0]]
+; CHECK:         %next.swp1 = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 %na.swp1, i64 %valid.swp1)
 ; CHECK-NEXT:    %done.swp1 = icmp eq ptr %next.swp1, %sentinel
 ; CHECK-NEXT:    [[C1:%.*]] = xor i1 %done.swp1, true
-; CHECK-NEXT:    %valid.swp2 = and i1 %valid.swp1, [[C1]]
+; CHECK-NEXT:    [[Z1:%.*]] = zext i1 [[C1]] to i64
+; CHECK-NEXT:    %valid.swp2 = and i64 %valid.swp1, [[Z1]]
 ; CHECK:       loop:
-; CHECK-NEXT:    %valid.ahead = phi i1 [ %valid.swp2, %loop.preheader ], [ %valid.next, %loop ]
+; CHECK-NEXT:    %valid.ahead = phi i64 [ %valid.swp2, %loop.preheader ], [ %valid.next, %loop ]
 ; CHECK-NEXT:    %l.ahead = phi ptr [ %next.swp1, %loop.preheader ], [ %next.ahead, %loop ]
 ; CHECK:         %na.ahead = getelementptr i8, ptr %l.ahead, i64 32
-; CHECK-NEXT:    %next.ahead = call ptr @llvm.riscv.ns.pred.load.p0.i1(ptr align 8 %na.ahead, i1 %valid.ahead)
+; CHECK-NEXT:    %next.ahead = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 %na.ahead, i64 %valid.ahead)
 ; CHECK-NEXT:    %done.ahead = icmp eq ptr %next.ahead, %sentinel
 ; CHECK-NEXT:    [[C:%.*]] = xor i1 %done.ahead, true
-; CHECK-NEXT:    %valid.next = and i1 %valid.ahead, [[C]]
+; CHECK-NEXT:    [[Z:%.*]] = zext i1 [[C]] to i64
+; CHECK-NEXT:    %valid.next = and i64 %valid.ahead, [[Z]]
 ; CHECK:         call i1 @llvm.riscv.ns.cond.pop(i32 0)
 ; lout's SearchSym shape: a circular list that ends at its sentinel, not at
 ; NULL, so l->next can be non-null in iterations that never run.
@@ -87,32 +95,35 @@ exit:
 ; CHECK:       loop.preheader:
 ; CHECK-NEXT:    call void @llvm.riscv.ns.cond.init(i32 0)
 ; CHECK-NEXT:    %na.swp0 = getelementptr i8, ptr %p0, i64 40
-; CHECK-NEXT:    %n.swp0 = call ptr @llvm.riscv.ns.pred.load.p0.i1(ptr align 8 %na.swp0, i1 true)
+; CHECK-NEXT:    %n.swp0 = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 %na.swp0, i64 1)
 ; CHECK-NEXT:    %ka.swp0 = getelementptr i8, ptr %n.swp0, i64 8
-; CHECK-NEXT:    %k.swp0 = call i64 @llvm.riscv.ns.pred.load.i64.i1(ptr align 8 %ka.swp0, i1 true)
+; CHECK-NEXT:    %k.swp0 = call i64 @llvm.riscv.ns.pred.load.i64.i64(ptr align 8 %ka.swp0, i64 1)
 ; CHECK-NEXT:    %more.swp0 = icmp ne i64 %k.swp0, %key
-; CHECK-NEXT:    %valid.swp1 = and i1 true, %more.swp0
+; CHECK-NEXT:    [[Z0:%.*]] = zext i1 %more.swp0 to i64
+; CHECK-NEXT:    %valid.swp1 = and i64 1, [[Z0]]
 ; CHECK-NEXT:    call void @llvm.riscv.ns.cond.push.i64(i32 0, i32 33, i64 %k.swp0, i64 %key)
 ; CHECK-NEXT:    %na.swp1 = getelementptr i8, ptr %n.swp0, i64 40
-; CHECK-NEXT:    %n.swp1 = call ptr @llvm.riscv.ns.pred.load.p0.i1(ptr align 8 %na.swp1, i1 %valid.swp1)
+; CHECK-NEXT:    %n.swp1 = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 %na.swp1, i64 %valid.swp1)
 ; CHECK-NEXT:    %ka.swp1 = getelementptr i8, ptr %n.swp1, i64 8
-; CHECK-NEXT:    %k.swp1 = call i64 @llvm.riscv.ns.pred.load.i64.i1(ptr align 8 %ka.swp1, i1 %valid.swp1)
+; CHECK-NEXT:    %k.swp1 = call i64 @llvm.riscv.ns.pred.load.i64.i64(ptr align 8 %ka.swp1, i64 %valid.swp1)
 ; CHECK-NEXT:    %more.swp1 = icmp ne i64 %k.swp1, %key
-; CHECK-NEXT:    %valid.swp2 = and i1 %valid.swp1, %more.swp1
+; CHECK-NEXT:    [[Z1:%.*]] = zext i1 %more.swp1 to i64
+; CHECK-NEXT:    %valid.swp2 = and i64 %valid.swp1, [[Z1]]
 ; CHECK-NEXT:    call void @llvm.riscv.ns.cond.push.i64(i32 0, i32 33, i64 %k.swp1, i64 %key)
 ; CHECK-NEXT:    br label %loop
 ; CHECK:       loop:
-; CHECK-NEXT:    %valid.ahead = phi i1 [ %valid.swp2, %loop.preheader ], [ %valid.next, %loop ]
+; CHECK-NEXT:    %valid.ahead = phi i64 [ %valid.swp2, %loop.preheader ], [ %valid.next, %loop ]
 ; CHECK-NEXT:    %p.ahead = phi ptr [ %n.swp1, %loop.preheader ], [ %n.ahead, %loop ]
 ; CHECK-NEXT:    %p = phi ptr [ %n, %loop ], [ %p0, %loop.preheader ]
 ; CHECK-NEXT:    %na = getelementptr inbounds i8, ptr %p, i64 40
 ; CHECK-NEXT:    %n = load ptr, ptr %na, align 8
 ; CHECK-NEXT:    %na.ahead = getelementptr i8, ptr %p.ahead, i64 40
-; CHECK-NEXT:    %n.ahead = call ptr @llvm.riscv.ns.pred.load.p0.i1(ptr align 8 %na.ahead, i1 %valid.ahead)
+; CHECK-NEXT:    %n.ahead = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 %na.ahead, i64 %valid.ahead)
 ; CHECK-NEXT:    %ka.ahead = getelementptr i8, ptr %n.ahead, i64 8
-; CHECK-NEXT:    %k.ahead = call i64 @llvm.riscv.ns.pred.load.i64.i1(ptr align 8 %ka.ahead, i1 %valid.ahead)
+; CHECK-NEXT:    %k.ahead = call i64 @llvm.riscv.ns.pred.load.i64.i64(ptr align 8 %ka.ahead, i64 %valid.ahead)
 ; CHECK-NEXT:    %more.ahead = icmp ne i64 %k.ahead, %key
-; CHECK-NEXT:    %valid.next = and i1 %valid.ahead, %more.ahead
+; CHECK-NEXT:    [[Z:%.*]] = zext i1 %more.ahead to i64
+; CHECK-NEXT:    %valid.next = and i64 %valid.ahead, [[Z]]
 ; CHECK-NEXT:    call void @llvm.riscv.ns.cond.push.i64(i32 0, i32 33, i64 %k.ahead, i64 %key)
 ; CHECK-NEXT:    [[POP:%.*]] = call i1 @llvm.riscv.ns.cond.pop(i32 0)
 ; CHECK-NEXT:    br i1 [[POP]], label %loop, label %exit.loopexit
@@ -122,20 +133,41 @@ exit:
 ; DEFAULT:       loop.preheader:
 ; DEFAULT-NEXT:    call void @llvm.riscv.ns.cond.init(i32 0)
 ; DEFAULT-NEXT:    %na.swp0 = getelementptr i8, ptr %p0, i64 40
-; DEFAULT-NEXT:    %n.swp0 = call ptr @llvm.riscv.ns.pred.load.p0.i1(ptr align 8 %na.swp0, i1 true)
+; DEFAULT-NEXT:    %n.swp0 = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 %na.swp0, i64 1)
 ; DEFAULT-NEXT:    %ka.swp0 = getelementptr i8, ptr %n.swp0, i64 8
-; DEFAULT-NEXT:    %k.swp0 = call i64 @llvm.riscv.ns.pred.load.i64.i1(ptr align 8 %ka.swp0, i1 true)
+; DEFAULT-NEXT:    %k.swp0 = call i64 @llvm.riscv.ns.pred.load.i64.i64(ptr align 8 %ka.swp0, i64 1)
 ; DEFAULT-NEXT:    %more.swp0 = icmp ne i64 %k.swp0, %key
-; DEFAULT-NEXT:    %valid.swp1 = and i1 true, %more.swp0
+; DEFAULT-NEXT:    [[Z0:%.*]] = zext i1 %more.swp0 to i64
+; DEFAULT-NEXT:    %valid.swp1 = and i64 1, [[Z0]]
 ; DEFAULT-NEXT:    call void @llvm.riscv.ns.cond.push.i64(i32 0, i32 33, i64 %k.swp0, i64 %key)
 ; DEFAULT-NEXT:    br label %loop
+; The program's chase and its load are gone: the exit takes the run-ahead copy.
 ; DEFAULT:       loop:
-; DEFAULT-NEXT:    %valid.ahead = phi i1 [ %valid.swp1, %loop.preheader ], [ %valid.next, %loop ]
+; DEFAULT-NEXT:    %valid.ahead = phi i64 [ %valid.swp1, %loop.preheader ], [ %valid.next, %loop ]
 ; DEFAULT-NEXT:    %p.ahead = phi ptr [ %n.swp0, %loop.preheader ], [ %n.ahead, %loop ]
-; DEFAULT:         %n.ahead = call ptr @llvm.riscv.ns.pred.load.p0.i1(ptr align 8 %na.ahead, i1 %valid.ahead)
-; DEFAULT:         %k.ahead = call i64 @llvm.riscv.ns.pred.load.i64.i1(ptr align 8 %ka.ahead, i1 %valid.ahead)
+; DEFAULT-NEXT:    %na.ahead = getelementptr i8, ptr %p.ahead, i64 40
+; DEFAULT-NEXT:    %n.ahead = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 %na.ahead, i64 %valid.ahead)
+; DEFAULT-NEXT:    %ka.ahead = getelementptr i8, ptr %n.ahead, i64 8
+; DEFAULT-NEXT:    %k.ahead = call i64 @llvm.riscv.ns.pred.load.i64.i64(ptr align 8 %ka.ahead, i64 %valid.ahead)
 ; DEFAULT-NEXT:    %more.ahead = icmp ne i64 %k.ahead, %key
-; DEFAULT-NEXT:    %valid.next = and i1 %valid.ahead, %more.ahead
+; DEFAULT-NEXT:    [[Z:%.*]] = zext i1 %more.ahead to i64
+; DEFAULT-NEXT:    %valid.next = and i64 %valid.ahead, [[Z]]
+; DEFAULT-NEXT:    call void @llvm.riscv.ns.cond.push.i64(i32 0, i32 33, i64 %k.ahead, i64 %key)
+; DEFAULT-NEXT:    [[POP:%.*]] = call i1 @llvm.riscv.ns.cond.pop(i32 0)
+; DEFAULT-NEXT:    br i1 [[POP]], label %loop, label %exit.loopexit
+; DEFAULT:         %r = phi ptr [ %p0, %entry ], [ %p.ahead, %exit.loopexit ]
+; In the loop, no zero-extension of the bit (andi) and no program step (ld).
+; DEFASM-LABEL: find:
+; DEFASM:         # =>This Inner Loop Header: Depth=1
+; DEFASM-NEXT:    mv a0, [[P:a[0-9]]]
+; DEFASM-NEXT:    ld.p [[P]], 40([[P]]), [[V:a[0-9]]]
+; DEFASM-NEXT:    ld.p [[K:a[0-9]]], 8([[P]]), [[V]]
+; DEFASM-NEXT:    xor [[X:a[0-9]]], [[K]], a1
+; DEFASM-NEXT:    snez [[X]], [[X]]
+; DEFASM-NEXT:    and [[V]], [[V]], [[X]]
+; DEFASM-NEXT:    bmovc_bne [[B:b[0-9]+]], [[K]], a1
+; DEFASM-NEXT:  .Lns_q_1:
+; DEFASM-NEXT:    pb [[B]]
 ; A key search, rotated: each iteration loads the next node and its key.
 define ptr @find(ptr %p0, i64 %key) {
 entry:
@@ -158,12 +190,26 @@ exit:
 
 ; CHECK-LABEL: define ptr @child(
 ; CHECK:       loop:
-; CHECK-NEXT:    %valid.ahead = phi i1
+; CHECK-NEXT:    %valid.ahead = phi i64
 ; CHECK-NEXT:    %y.pn.ahead = phi ptr
-; CHECK:         %y.ahead = call ptr @llvm.riscv.ns.pred.load.p0.i1(ptr align 8 %ya.ahead, i1 %valid.ahead)
-; CHECK:         %t.ahead = call i8 @llvm.riscv.ns.pred.load.i8.i1(ptr align 8 %ta.ahead, i1 %valid.ahead)
+; CHECK:         %y.ahead = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 %ya.ahead, i64 %valid.ahead)
+; CHECK:         %t.ahead = call i8 @llvm.riscv.ns.pred.load.i8.i64(ptr align 8 %ta.ahead, i64 %valid.ahead)
 ; CHECK-NEXT:    %islink.ahead = icmp eq i8 %t.ahead, 0
-; CHECK-NEXT:    %valid.next = and i1 %valid.ahead, %islink.ahead
+; CHECK-NEXT:    [[Z:%.*]] = zext i1 %islink.ahead to i64
+; CHECK-NEXT:    %valid.next = and i64 %valid.ahead, [[Z]]
+; The type byte has two users, the bit's equality test and the push's sign
+; extension: the equality test asks for neither extension, so the load is
+; lb.p, and the push needs no slli/srai. No andi and no program step either.
+; DEFASM-LABEL: child:
+; DEFASM:         # =>This Inner Loop Header: Depth=1
+; DEFASM-NEXT:    mv a0, [[Y:a[0-9]]]
+; DEFASM-NEXT:    ld.p [[Y]], 16([[Y]]), [[V:a[0-9]]]
+; DEFASM-NEXT:    lb.p [[T:a[0-9]]], 32([[Y]]), [[V]]
+; DEFASM-NEXT:    seqz [[X:a[0-9]]], [[T]]
+; DEFASM-NEXT:    and [[V]], [[V]], [[X]]
+; DEFASM-NEXT:    bmovc_beq [[B:b[0-9]+]], [[T]], zero
+; DEFASM-NEXT:  .Lns_q_2:
+; DEFASM-NEXT:    pb [[B]]
 ; lout's Child(): up a chain of parent links while the object is a LINK.
 define ptr @child(ptr %link) {
 entry:
@@ -230,16 +276,16 @@ exit:
 
 ; The latch tests a field of the current node, so no condition loads the next
 ; pointer: the run-ahead copy takes its own step at the latch, predicated on
-; the bit of the iteration it belongs to (step 1 in the preheader: true).
+; the bit of the iteration it belongs to (step 1 in the preheader: 1).
 ; CHECK-LABEL: define ptr @next_not_in_slice(
-; CHECK:         %q.swp1 = call ptr @llvm.riscv.ns.pred.load.p0.i1(ptr align 8 {{%.*}}, i1 true)
-; CHECK:         %q.swp2 = call ptr @llvm.riscv.ns.pred.load.p0.i1(ptr align 8 {{%.*}}, i1 %valid.swp1)
+; CHECK:         %q.swp1 = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 {{%.*}}, i64 1)
+; CHECK:         %q.swp2 = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 {{%.*}}, i64 %valid.swp1)
 ; CHECK:       loop:
-; CHECK-NEXT:    %valid.ahead = phi i1 [ %valid.swp2, %entry ], [ %valid.next, %loop ]
+; CHECK-NEXT:    %valid.ahead = phi i64 [ %valid.swp2, %entry ], [ %valid.next, %loop ]
 ; CHECK-NEXT:    %q.ahead = phi ptr [ %q.swp2, %entry ], [ %q.ahead.next, %loop ]
-; CHECK:         %v.ahead = call i32 @llvm.riscv.ns.pred.load.i32.i1(ptr align 4 %va.ahead, i1 %valid.ahead)
+; CHECK:         %v.ahead = call i32 @llvm.riscv.ns.pred.load.i32.i64(ptr align 4 %va.ahead, i64 %valid.ahead)
 ; CHECK:         [[A:%.*]] = getelementptr i8, ptr %q.ahead, i64 16
-; CHECK-NEXT:    %q.ahead.next = call ptr @llvm.riscv.ns.pred.load.p0.i1(ptr align 8 [[A]], i1 %valid.ahead)
+; CHECK-NEXT:    %q.ahead.next = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 [[A]], i64 %valid.ahead)
 define ptr @next_not_in_slice(ptr %head, i32 %k) {
 entry:
   br label %loop
@@ -279,8 +325,9 @@ exit:
 ; It continues while the next pointer is null, so a null pointer does not
 ; mean the loop stopped: a validity bit, not .nz.
 ; CHECK-LABEL: define ptr @continues_on_null(
-; CHECK:         %next.swp1 = call ptr @llvm.riscv.ns.pred.load.p0.i1(ptr align 8 %a.swp1, i1 %valid.swp1)
-; CHECK:         %valid.next = and i1 %valid.ahead, %isnull.ahead
+; CHECK:         %next.swp1 = call ptr @llvm.riscv.ns.pred.load.p0.i64(ptr align 8 %a.swp1, i64 %valid.swp1)
+; CHECK:         [[Z:%.*]] = zext i1 %isnull.ahead to i64
+; CHECK-NEXT:    %valid.next = and i64 %valid.ahead, [[Z]]
 define ptr @continues_on_null(ptr %head) {
 entry:
   br label %loop

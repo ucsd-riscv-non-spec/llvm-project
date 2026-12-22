@@ -19816,15 +19816,21 @@ static SDValue lowerNSPredLoadIntrinsic(SDNode *N,
   // A full-width load has no extension (ld.p, or lw.p on RV32). A narrower one
   // picks what a base load with no extension asked of it would (lbu for
   // bytes, lh and lw otherwise), unless every user of the value asks for the
-  // other one.
+  // other one. An equality comparison asks for neither: type legalization
+  // extends both its operands the same way, and either way gives the same
+  // answer.
   bool ZeroExt = false;
   if (VT != XLenVT) {
     bool AllZExt = true, AllSExt = true;
     for (const SDUse &U : N->uses()) {
       if (U.getResNo() != 0)
         continue;
-      AllZExt &= U.getUser()->getOpcode() == ISD::ZERO_EXTEND;
-      AllSExt &= U.getUser()->getOpcode() == ISD::SIGN_EXTEND;
+      const SDNode *User = U.getUser();
+      if (User->getOpcode() == ISD::SETCC &&
+          isIntEqualitySetCC(cast<CondCodeSDNode>(User->getOperand(2))->get()))
+        continue;
+      AllZExt &= User->getOpcode() == ISD::ZERO_EXTEND;
+      AllSExt &= User->getOpcode() == ISD::SIGN_EXTEND;
     }
     ZeroExt = AllZExt || (VT == MVT::i8 && !AllSExt);
   }

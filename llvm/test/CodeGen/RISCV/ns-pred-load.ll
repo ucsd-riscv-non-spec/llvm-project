@@ -816,6 +816,72 @@ loop:
 exit:
   ret ptr %next
 }
+; An equality comparison asks for neither extension, so it does not decide
+; which load a byte or halfword gets. A byte tested for zero and also
+; sign-extended (as pipelining's validity bit and push do) is lb.p, and the
+; extension costs nothing.
+define i64 @lb_eq_and_sext(ptr %p, i64 %c, ptr %out) nounwind {
+; CHECK-LABEL: lb_eq_and_sext:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    bmovs b0, .Lns_return_52
+; CHECK-NEXT:    bmovtr b0, ra
+; CHECK-NEXT:    lb.p a0, 0(a0), a1
+; CHECK-NEXT:    seqz a1, a0
+; CHECK-NEXT:    sd a1, 0(a2)
+; CHECK-NEXT:  .Lns_return_52:
+; CHECK-NEXT:    pb b0
+  %v = call i8 @llvm.riscv.ns.pred.load.i8.i64(ptr %p, i64 %c)
+  %z = icmp eq i8 %v, 0
+  %zz = zext i1 %z to i64
+  store i64 %zz, ptr %out
+  %e = sext i8 %v to i64
+  ret i64 %e
+}
+
+; A signed comparison is not neutral: the byte's users disagree, so it is
+; lbu.p, as before, and the sign extension takes two shifts.
+define i64 @lbu_slt_and_sext(ptr %p, i64 %c, ptr %out) nounwind {
+; CHECK-LABEL: lbu_slt_and_sext:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    bmovs b0, .Lns_return_53
+; CHECK-NEXT:    bmovtr b0, ra
+; CHECK-NEXT:    lbu.p a0, 0(a0), a1
+; CHECK-NEXT:    srli a1, a0, 7
+; CHECK-NEXT:    slli a0, a0, 56
+; CHECK-NEXT:    srai a0, a0, 56
+; CHECK-NEXT:    sd a1, 0(a2)
+; CHECK-NEXT:  .Lns_return_53:
+; CHECK-NEXT:    pb b0
+  %v = call i8 @llvm.riscv.ns.pred.load.i8.i64(ptr %p, i64 %c)
+  %z = icmp slt i8 %v, 0
+  %zz = zext i1 %z to i64
+  store i64 %zz, ptr %out
+  %e = sext i8 %v to i64
+  ret i64 %e
+}
+
+; A halfword tested for equality and zero-extended is lhu.p, not lh.p.
+define i64 @lhu_eq_and_zext(ptr %p, i64 %c, ptr %out, i16 %k) nounwind {
+; CHECK-LABEL: lhu_eq_and_zext:
+; CHECK:       # %bb.0:
+; CHECK-NEXT:    bmovs b0, .Lns_return_54
+; CHECK-NEXT:    bmovtr b0, ra
+; CHECK-NEXT:    lhu.p a0, 0(a0), a1
+; CHECK-NEXT:    slli a3, a3, 48
+; CHECK-NEXT:    srli a3, a3, 48
+; CHECK-NEXT:    xor a3, a0, a3
+; CHECK-NEXT:    snez a1, a3
+; CHECK-NEXT:    sd a1, 0(a2)
+; CHECK-NEXT:  .Lns_return_54:
+; CHECK-NEXT:    pb b0
+  %v = call i16 @llvm.riscv.ns.pred.load.i16.i64(ptr %p, i64 %c)
+  %z = icmp ne i16 %v, %k
+  %zz = zext i1 %z to i64
+  store i64 %zz, ptr %out
+  %e = zext i16 %v to i64
+  ret i64 %e
+}
+
 declare i16 @llvm.riscv.ns.pred.load.i16.i64(ptr, i64)
 declare i32 @llvm.riscv.ns.pred.load.i32.i64(ptr, i64)
 declare i64 @llvm.riscv.ns.pred.load.i64.i1(ptr, i1)
