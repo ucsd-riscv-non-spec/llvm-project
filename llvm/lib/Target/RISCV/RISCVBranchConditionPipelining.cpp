@@ -70,10 +70,13 @@
 // -riscv-ns-swp-pred-load-distance (default 1), as a chase stays serial
 // however far ahead it runs. Every load of a condition computed ahead is
 // predicated so that it is on only if its iteration runs, and then reads
-// exactly what that iteration reads. That needs a loop that runs exactly
-// while the chased pointer is non-null (while (p->next) p = p->next): each
-// load is predicated on the pointer it loads through, which stays null once
-// a load is off (ld.nz). Other loops whose conditions load are left alone.
+// exactly what that iteration reads:
+//  - in a loop that runs exactly while the chased pointer is non-null
+//    (while (p->next) p = p->next), on the pointer it loads through, which
+//    stays null once a load is off (ld.nz);
+//  - otherwise on a validity bit, the and of the loop's continue conditions
+//    of the iterations before it.
+// Loops whose conditions load without a chase (scans) are left alone.
 //
 // A value flipped every iteration (x = !x, or x ^= m for an invariant m) is
 // computed ahead like an induction variable, unless
@@ -315,6 +318,10 @@ struct LoopPlan {
     /// The loop runs exactly while the chase PredChase is non-null, so each
     /// load is predicated on the pointer it loads through (l*.nz).
     NonNull,
+    /// Each load is predicated on a validity bit: whether its iteration
+    /// runs, the and of the latch's continue conditions of the iterations
+    /// before it, which the latch's condition computed ahead provides.
+    Valid,
   };
   PredKind Pred = PredKind::None;
   /// For NonNull: the index in IVs of the chase whose non-null value means
@@ -419,11 +426,13 @@ private:
   Value *cloneCondition(IRBuilder<> &B, const PipelinedBranch &PB,
                         ValueToValueMapTy &Map, const Twine &Suffix,
                         bool Speculative, bool Force,
-                        LoopPlan::PredKind Pred = LoopPlan::PredKind::None);
+                        LoopPlan::PredKind Pred = LoopPlan::PredKind::None,
+                        Value *Valid = nullptr);
   Value *emitPredLoad(IRBuilder<> &B, LoadInst *Orig, Value *Ptr, Value *Pred,
                       const Twine &Name);
   Value *emitChaseStep(IRBuilder<> &B, const LoopPlan &P,
-                       const InductionVar &IV, Value *Base, const Twine &Name);
+                       const InductionVar &IV, Value *Base, Value *Valid,
+                       const Twine &Name);
   void transformLoopInPlace(LoopPlan &P);
   void emitPush(IRBuilder<> &B, unsigned Queue, Value *Cond);
 
@@ -1091,7 +1100,12 @@ bool RISCVBranchConditionPipelining::isNonNullExit(const LoopPlan &P,
 ///    is on in iteration J if the pointer it loads through is non-null there:
 ///    the chase, which is then iteration J's, or the result of another load
 ///    of the same condition, which an off load would have left null.
-/// Other loops whose conditions load are not pipelined this way yet.
+///  - Valid: otherwise each load is predicated on iteration J's validity bit,
+///    v(0) = 1 and v(J+1) = v(J) & (the latch continues in iteration J). That
+///    needs the latch's condition computed ahead too, by its own pipelined
+///    branch. Only loops that chase a pointer are pipelined this way: in a
+///    loop that scans memory, the bit would chain loads that are independent
+///    today (those need their own design).
 void RISCVBranchConditionPipelining::planPredicatedLoads(LoopPlan &P) {
   if (!P.Speculative || P.Settings.Force)
     return;
@@ -1123,9 +1137,16 @@ void RISCVBranchConditionPipelining::planPredicatedLoads(LoopPlan &P) {
   for (auto [Idx, IV] : enumerate(P.IVs))
     if (IV.isChase() && isNonNullExit(P, IV))
       Exit = Idx;
+  PipelinedBranch *LatchPB = nullptr;
+  for (PipelinedBranch &PB : P.Branches)
+    if (PB.Br == P.Latch->getTerminator())
+      LatchPB = &PB;
   LoopPlan::PredKind Kind = LoopPlan::PredKind::None;
   if (Exit)
     Kind = LoopPlan::PredKind::NonNull;
+  else if (LatchPB && any_of(LatchPB->IVs, IsChase) &&
+           !UnsupportedLoad(*LatchPB))
+    Kind = LoopPlan::PredKind::Valid;
 
   SmallVector<PipelinedBranch, 2> Kept;
   unsigned ChaseDistance =
@@ -1142,7 +1163,8 @@ void RISCVBranchConditionPipelining::planPredicatedLoads(LoopPlan &P) {
               ? "it loads memory, but the loop chases no pointer (loops "
                 "that scan memory are not pipelined yet)"
               : "the loop does not run exactly while its chased pointer "
-                "is non-null";
+                "is non-null, and its latch's condition, which a "
+                "validity bit needs, cannot be computed ahead";
     else if (LoadInst *Load = UnsupportedLoad(PB))
       Problem = "it loads a type predicated loads do not support (" +
                 describe(*Load) + ")";
@@ -1181,7 +1203,7 @@ void RISCVBranchConditionPipelining::planPredicatedLoads(LoopPlan &P) {
   if (none_of(P.Branches, NeedsPred))
     return;
 
-  // One run-ahead copy per chase: every branch that
+  // One run-ahead copy per chase (and one validity bit): every branch that
   // needs them computes its condition the same distance ahead, at most
   // -riscv-ns-swp-pred-load-distance.
   P.Pred = Kind;
@@ -1195,10 +1217,13 @@ void RISCVBranchConditionPipelining::planPredicatedLoads(LoopPlan &P) {
                                  P.L->getStartLoc(), P.Header);
     R << "loop " << ore::NV("Loop", loopName(*P.L))
       << ": computing ahead with predicated loads the conditions that load or "
-         "chase pointers, each on the pointer it loads through (l*.nz; the "
-         "loop runs while "
-      << ore::NV("Chase", P.IVs[*Exit].Phi->getName()) << " is non-null), "
-      << ore::NV("Distance", ChaseDistance) << " iterations ahead";
+         "chase pointers, ";
+    if (Kind == LoopPlan::PredKind::NonNull)
+      R << "each on the pointer it loads through (l*.nz; the loop runs while "
+        << ore::NV("Chase", P.IVs[*Exit].Phi->getName()) << " is non-null), ";
+    else
+      R << "each on a validity bit carried from the latch's condition, ";
+    R << ore::NV("Distance", ChaseDistance) << " iterations ahead";
     return R;
   });
 }
@@ -1601,30 +1626,44 @@ Value *RISCVBranchConditionPipelining::emitPredLoad(IRBuilder<> &B,
 
 /// One step of the chase \p IV from its value \p Base: the next pointer,
 /// loaded through Base, predicated on Base itself (NonNull: it stays null
-/// once Base is null, l*.nz).
+/// once Base is null, l*.nz) or on the validity bit \p Valid of Base's
+/// iteration.
 Value *RISCVBranchConditionPipelining::emitChaseStep(IRBuilder<> &B,
                                                      const LoopPlan &P,
                                                      const InductionVar &IV,
-                                                     Value *Base,
+                                                     Value *Base, Value *Valid,
                                                      const Twine &Name) {
-  assert(P.Pred == LoopPlan::PredKind::NonNull && "chase without predicate");
+  assert(P.Pred != LoopPlan::PredKind::None && "chase without predicate");
   Value *Addr =
       B.CreatePtrAdd(Base, ConstantInt::get(DL->getIndexType(Base->getType()),
                                             IV.ChaseOffset));
-  return emitPredLoad(B, IV.ChaseLoad, Addr, B.CreatePtrToInt(Base, XLenTy),
-                      Name);
+  Value *Pred = P.Pred == LoopPlan::PredKind::NonNull
+                    ? B.CreatePtrToInt(Base, XLenTy)
+                    : Valid;
+  assert(Pred && "chase step without its validity bit");
+  return emitPredLoad(B, IV.ChaseLoad, Addr, Pred, Name);
 }
 
 Value *RISCVBranchConditionPipelining::cloneCondition(
     IRBuilder<> &B, const PipelinedBranch &PB, ValueToValueMapTy &Map,
-    const Twine &Suffix, bool Speculative, bool Force,
-    LoopPlan::PredKind Pred) {
+    const Twine &Suffix, bool Speculative, bool Force, LoopPlan::PredKind Pred,
+    Value *Valid) {
   for (Instruction *I : PB.Slice) {
     // A load computed ahead becomes a predicated load, on only if its
-    // iteration runs (planPredicatedLoads): (NonNull) on the pointer it loads
-    // through, the chase or another load of the condition, as computed for
-    // the same iteration.
+    // iteration runs (planPredicatedLoads): on the validity bit of the
+    // iteration Map describes, or (NonNull) on the pointer it loads through,
+    // the chase or another load of the condition, as computed for the same
+    // iteration.
     auto *Load = dyn_cast<LoadInst>(I);
+    if (Load && Pred == LoopPlan::PredKind::Valid) {
+      assert(Valid && "predicated load without its validity bit");
+      Value *Ptr = Load->getPointerOperand();
+      if (Value *M = Map.lookup(Ptr))
+        Ptr = M;
+      Map[I] = emitPredLoad(B, Load, Ptr, Valid,
+                            I->hasName() ? I->getName() + Suffix : Twine(""));
+      continue;
+    }
     if (Load && Pred == LoopPlan::PredKind::NonNull) {
       Value *Ptr = Load->getPointerOperand();
       if (Value *M = Map.lookup(Ptr))
@@ -1732,18 +1771,35 @@ void RISCVBranchConditionPipelining::transformLoopInPlace(LoopPlan &P) {
         Chase[Idx] = {WeakTrackingVH(P.IVs[Idx].Start)};
         ChaseDistance = PB.Distance;
       }
+  // With a validity bit, Valids[J] is iteration J's: iteration 0 always runs,
+  // and iteration J + 1 runs if iteration J does and its latch continues.
+  const bool UseValid = P.Pred == LoopPlan::PredKind::Valid;
+  BranchInst *LatchBr = cast<BranchInst>(P.Latch->getTerminator());
+  const bool ContinuesOnTrue = LatchBr->getSuccessor(0) == P.Header;
+  SmallVector<WeakTrackingVH, 8> Valids = {WeakTrackingVH(B.getTrue())};
+  auto NextValid = [&](Value *V, Value *Cond, const Twine &Name) {
+    Value *Continues = ContinuesOnTrue ? Cond : B.CreateNot(Cond);
+    return B.CreateAnd(V, Continues, Name);
+  };
+  auto ValidOf = [&](unsigned J) -> Value * {
+    if (!UseValid || J >= Valids.size())
+      return nullptr;
+    assert(Valids[J] && "validity bit deleted");
+    return Valids[J];
+  };
   auto ChaseValue = [&](unsigned Idx, unsigned K) -> Value * {
     SmallVector<WeakTrackingVH, 8> &Values = Chase[Idx];
     const InductionVar &IV = P.IVs[Idx];
     while (Values.size() <= K)
       Values.push_back(
-          emitChaseStep(B, P, IV, Values.back(),
+          emitChaseStep(B, P, IV, Values.back(), ValidOf(Values.size() - 1),
                         IV.Phi->getName() + ".swp" + Twine(Values.size())));
     assert(Values[K] && "chase value deleted");
     return Values[K];
   };
 
   for (unsigned K = 0; K < Distance; ++K) {
+    Value *NextV = nullptr;
     for (const PipelinedBranch &PB : P.Branches) {
       if (K >= PB.Distance)
         continue;
@@ -1756,19 +1812,24 @@ void RISCVBranchConditionPipelining::transformLoopInPlace(LoopPlan &P) {
                 : advanceInductionVar(B, IV, IV.Start, K,
                                       IV.Phi->getName() + ".swp" + Twine(K));
       }
-      Value *Cond =
-          cloneCondition(B, PB, Map, ".swp" + Twine(K),
-                         /*Speculative=*/true, P.Settings.Force, P.Pred);
+      Value *Cond = cloneCondition(B, PB, Map, ".swp" + Twine(K),
+                                   /*Speculative=*/true, P.Settings.Force,
+                                   P.Pred, ValidOf(K));
+      if (UseValid && PB.Br == LatchBr)
+        NextV = NextValid(ValidOf(K), Cond, "valid.swp" + Twine(K + 1));
       for (unsigned Idx : PB.IVs)
         if (P.IVs[Idx].isChase() && Chase[Idx].size() == K + 1)
           if (Value *Next = Map.lookup(P.IVs[Idx].ChaseLoad))
             Chase[Idx].push_back(Next);
       emitPush(B, PB.Queue, Cond);
     }
+    if (NextV)
+      Valids.push_back(NextV);
   }
 
   // Each chase gets a run-ahead copy: a header phi holding its value
-  // ChaseDistance iterations ahead, from which the conditions are computed.
+  // ChaseDistance iterations ahead, from which the conditions are computed,
+  // and so does the validity bit of that iteration.
   MapVector<unsigned, PHINode *> Ahead;
   DenseMap<unsigned, WeakTrackingVH> AheadNext;
   for (auto &[Idx, Values] : Chase) {
@@ -1780,6 +1841,13 @@ void RISCVBranchConditionPipelining::transformLoopInPlace(LoopPlan &P) {
     A->addIncoming(Init, P.Preheader);
     Ahead[Idx] = A;
   }
+  PHINode *ValidAhead = nullptr;
+  if (UseValid) {
+    ValidAhead = PHINode::Create(B.getInt1Ty(), 2, "valid.ahead");
+    ValidAhead->insertBefore(P.Header->begin());
+    ValidAhead->addIncoming(ValidOf(ChaseDistance), P.Preheader);
+  }
+  Value *ValidNext = nullptr;
 
   // The slices still compute the other branches' conditions, so the old
   // conditions are only deleted once every branch is rewritten. Two branches
@@ -1797,7 +1865,9 @@ void RISCVBranchConditionPipelining::transformLoopInPlace(LoopPlan &P) {
                                               IV.Phi->getName() + ".ahead");
     }
     Value *Cond = cloneCondition(B, PB, Map, ".ahead", /*Speculative=*/true,
-                                 P.Settings.Force, P.Pred);
+                                 P.Settings.Force, P.Pred, ValidAhead);
+    if (UseValid && PB.Br == LatchBr)
+      ValidNext = NextValid(ValidAhead, Cond, "valid.next");
     for (unsigned Idx : PB.IVs)
       if (P.IVs[Idx].isChase() && !AheadNext.count(Idx))
         if (Value *Next = Map.lookup(P.IVs[Idx].ChaseLoad))
@@ -1813,9 +1883,14 @@ void RISCVBranchConditionPipelining::transformLoopInPlace(LoopPlan &P) {
   for (auto &[Idx, A] : Ahead) {
     Value *Next = AheadNext.lookup(Idx);
     if (!Next)
-      Next = emitChaseStep(B, P, P.IVs[Idx], A, A->getName() + ".next");
+      Next = emitChaseStep(B, P, P.IVs[Idx], A, ValidAhead,
+                           A->getName() + ".next");
     assert(Next && "run-ahead step deleted");
     A->addIncoming(Next, P.Latch);
+  }
+  if (ValidAhead) {
+    assert(ValidNext && "validity bit without the latch's condition");
+    ValidAhead->addIncoming(ValidNext, P.Latch);
   }
   // A condition the loop still uses elsewhere is left in place.
   RecursivelyDeleteTriviallyDeadInstructionsPermissive(OldConds);

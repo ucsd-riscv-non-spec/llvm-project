@@ -354,17 +354,21 @@ B	survey.c	count_key	loop	-	0	0	latch,ld-chase,rec-chase,recld-chase,slice=2
 - **What it does:** in loops without a trip count (2.3), two things are now computed ahead:
   - chases, `p = p->next`, by a run-ahead copy of the pointer;
   - the loads of conditions, as predicated loads that are on only if their iteration runs.
-- **The predicate:** `ld.nz`, on the pointer each load goes through, for loops that run exactly while the chased pointer is non-null (dijkstra's walk). It costs no extra instruction.
-- **Not affected:** other chase loops (lout's `Child()`, circular lists, key searches) and loops that load but chase nothing (scans) are rejected as before.
+- **Two predicates:**
+  - **`ld.nz`,** on the pointer each load goes through, for loops that run exactly while the chased pointer is non-null (dijkstra's walk). It costs no extra instruction.
+  - **A validity bit,** the and of the latch's continue conditions, for other chase loops (lout's `Child()`, circular lists, key searches).
+- **Not affected:** loops that load but chase nothing (scans) are rejected as before.
 - **Distance:** `-riscv-ns-swp-pred-load-distance=N` sets how far ahead the branches that need predicated loads are computed (default 1, at most the speculative distance of 2.3); the loop's other branches keep theirs. A chase is serial however far ahead its copy runs, so a larger D only lengthens each entry's prologue.
-- **Details:** [predicated-loads.md](predicated-loads.md) §7 has the rules, why the predicate is safe, the rejections and the tests.
+- **Details:** [predicated-loads.md](predicated-loads.md) §7 has the rules, why each predicate is safe, the rejections and the tests.
 - **Remarks:** `-pass-remarks-analysis=riscv-branch-condition-pipelining` reports `computing ahead with predicated loads ...` with the predicate. Missed remarks name each rejection (`its condition cannot be computed ahead with predicated loads: ...`).
 - **No annotation yet:** unlike 2.3, 2.5 and 2.6, it has no loop annotation; the flag is compile-wide.
 - **Evidence** (2026-12-21; small inputs, gem5 `1ed42ea424`, against the same compiler with `-riscv-ns-disable-pred-loads` and the same function branch budget):
   - **dijkstra: −17.2% (small) and −19.3% (large) cycles,** but only with `-riscv-ns-swp-max-function-branches` raised. Its walks are inlined into `dijkstra()`, which the budget (2.7) blocks. With the default budget, no predicated load runs in dijkstra.
-  - **The distance:** dijkstra gains the same at D = 1, 2 and 4 (−17.1%, −16.2%, −16.6% in a sweep).
+  - **typeset: −0.1%.** Its loops are lout's `Child()` walks (the validity bit), about 1.4 iterations per entry, so there is little to gain.
+  - **The distance:** in a sweep (`-riscv-ns-swp-speculative-distance`, which sets it for every loop pipelined in place), dijkstra gains the same at D = 1, 2 and 4 (−17.1%, −16.2%, −16.6%), while typeset loses more the larger D is (+0.0%, +0.7%, +2.6%). D = 4, the speculative distance, was the first default tried.
+  - **Other chase loops** (measured at D = 4): ghostscript −0.7% and sphinx −0.9%; ispell, lame, jpeg, pgp and tiffmedian are within ±0.8%.
   - **Outputs:** all match vanilla.
-  - **Address audit** (at D = 4): in a 2M-cycle window of dijkstra, every address a predicated load reads while on is also read by the program.
+  - **Address audits pass** (at D = 4): every address a predicated load reads while on is also read by the program.
 
 ## 3. Loop fission
 

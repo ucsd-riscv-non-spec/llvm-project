@@ -28,7 +28,7 @@
 ; iteration. D is 1 by default (-riscv-ns-swp-pred-load-distance, DEFAULT and
 ; DEFASM below); most checks use 2 to show the chain of steps. In a loop that runs exactly while the chased pointer is non-null,
 ; every load is predicated on the pointer it loads through (l*.nz); other
-; chase loops are not pipelined yet (@child, @continues_on_null).
+; chase loops use a validity bit (ns-branch-condition-pipelining-validity.ll).
 ; Without Xnspload, or with -riscv-ns-disable-pred-loads, nothing changes (OFF).
 
 ; OFF-NOT: llvm.riscv.ns.pred.load
@@ -45,8 +45,6 @@
 ; REMARK: remark: {{.*}}loop loop: computing ahead with predicated loads the conditions that load or chase pointers, each on the pointer it loads through (l*.nz; the loop runs while q is non-null), 2 iterations ahead
 ; REMARK: remark: {{.*}}its condition cannot be computed ahead with predicated loads: it loads through a pointer other than the chased one ('load')
 ; REMARK: remark: {{.*}}loop loop: computing ahead with predicated loads the conditions that load or chase pointers, each on the pointer it loads through (l*.nz; the loop runs while q is non-null), 2 iterations ahead
-; REMARK: remark: {{.*}}its condition cannot be computed ahead with predicated loads: the loop does not run exactly while its chased pointer is non-null
-; REMARK: remark: {{.*}}its condition cannot be computed ahead with predicated loads: the loop does not run exactly while its chased pointer is non-null
 ; Both of @store_on_chase_only's branches (only the full pipeline, not
 ; -stop-after, gives the pass the TBAA that separates the header's load):
 ; REMARK: remark: {{.*}}a store in the loop may change what its condition reads in a later iteration (no distance is safe)
@@ -267,45 +265,6 @@ latch:
   br i1 %end, label %exit, label %loop
 exit:
   ret i32 %n.next
-}
-
-; lout's Child(): up a chain of parent links while the object is a LINK. The
-; loop does not stop at a null pointer, so a non-null pointer does not mean
-; its iteration runs: not pipelined.
-; CHECK-LABEL: define ptr @child(
-; CHECK-NOT:     llvm.riscv.ns
-; CHECK:         ret ptr
-define ptr @child(ptr %link) {
-entry:
-  br label %loop
-loop:
-  %y.pn = phi ptr [ %link, %entry ], [ %y, %loop ]
-  %ya = getelementptr inbounds i8, ptr %y.pn, i64 16
-  %y = load ptr, ptr %ya, align 8
-  %ta = getelementptr inbounds i8, ptr %y, i64 32
-  %t = load i8, ptr %ta, align 8
-  %islink = icmp eq i8 %t, 0
-  br i1 %islink, label %loop, label %exit
-exit:
-  ret ptr %y
-}
-
-; It continues while the next pointer is null, so a null pointer does not
-; mean the loop stopped: not pipelined.
-; CHECK-LABEL: define ptr @continues_on_null(
-; CHECK-NOT:     llvm.riscv.ns
-; CHECK:         ret ptr
-define ptr @continues_on_null(ptr %head) {
-entry:
-  br label %loop
-loop:
-  %q = phi ptr [ %head, %entry ], [ %next, %loop ]
-  %a = getelementptr inbounds i8, ptr %q, i64 16
-  %next = load ptr, ptr %a, align 8
-  %isnull = icmp eq ptr %next, null
-  br i1 %isnull, label %loop, label %exit
-exit:
-  ret ptr %next
 }
 
 ; Only the branches that need predicated loads are limited to their distance:

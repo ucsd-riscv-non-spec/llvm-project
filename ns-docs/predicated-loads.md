@@ -6,8 +6,8 @@ A load that does nothing when its predicate register is zero. It lets branch con
 - **Done:**
   - the assembler, disassembler and printer (the MC layer, section 2);
   - an IR intrinsic, `llvm.riscv.ns.pred.load`, and its instruction selection (section 6);
-  - its use in branch condition pipelining: chases (`p = p->next`) and the loads of conditions computed ahead in loops without a trip count that run while the chased pointer is non-null, predicated with `.nz` (section 7).
-- **Not yet:** other chase loops (a validity bit), loops that scan memory (`while (*s) s++`), multi-exit searches, and the if-conversion of conditional loads.
+  - its use in branch condition pipelining: chases (`p = p->next`) and the loads of conditions computed ahead in loops without a trip count, predicated with `.nz` or with a validity bit (section 7).
+- **Not yet:** loops that scan memory (`while (*s) s++`), multi-exit searches, and the if-conversion of conditional loads.
 
 gem5 implements them (O3 CPU) since `1ed42ea424` on `jv-pbtb`.
 
@@ -205,28 +205,32 @@ Before, a loop without a trip count was pipelined (in place, speculatively) only
 - **A load in a condition computed ahead becomes `llvm.riscv.ns.pred.load`.** It is on only if its iteration really runs, and then it reads exactly what that iteration reads.
   - Loops whose conditions load memory but chase nothing (scans) are still rejected, as before. Their loads are independent today, and a predicate would chain them; they need their own design.
 
-### 7.2 The predicate (`planPredicatedLoads`)
+### 7.2 The two predicates (`planPredicatedLoads`)
 
 | Kind | When | Each load is predicated on | Cost per step |
 |---|---|---|---|
 | `.nz` (`NonNull`) | The loop runs exactly while a chase is non-null: its latch, its only exit, continues iff the chase load gave a non-null pointer (`while (q->next) q = q->next`). | The pointer it loads through: the chase itself, or the result of another load of the same condition. | None: `ld.nz` |
+| Validity bit (`Valid`) | Any other loop with a chase whose latch condition can itself be computed ahead (lout's circular `l != entry`, `Child()`'s `type(y) == LINK`, key searches). | `v(J)`, with `v(0) = 1` and `v(J+1) = v(J) & (the latch continues in iteration J)`. It is carried by a second run-ahead phi and updated from the latch's condition computed ahead. | `and` (+ `snez`) on the chain |
 
-Why it is safe:
-- An off load returns 0, so once a pointer of the run-ahead copy is null, everything loaded through it stays null.
-- So a non-null pointer in iteration J means every step before it was on and read the program's own values. Its iteration then runs, because the loop continues while the chase is non-null, and the loads of a condition run in every iteration.
+Why each is safe:
+- **`.nz`:**
+  - An off load returns 0, so once a pointer of the run-ahead copy is null, everything loaded through it stays null.
+  - So a non-null pointer in iteration J means every step before it was on and read the program's own values. Its iteration then runs, because the loop continues while the chase is non-null, and the loads of a condition run in every iteration.
+- **Validity bit:** `v(J)` is exactly "iteration J runs", by induction from `v(0) = 1`, since the latch is the loop's only exit.
+- **Iteration 0's loads** are predicated on the constant `true`. Selection then emits ordinary loads, because iteration 0 always runs.
 
 Rejected, each with a missed remark (`PredLoadsUnsafe`):
 - loads but no chase (scans);
-- a chase loop that does not run exactly while the chase is non-null (lout's `Child()`, circular lists, key searches; a validity bit would cover these);
+- no non-null exit and a latch whose condition cannot be computed ahead;
 - a second chase in a `.nz` loop;
 - a load through another pointer in a `.nz` loop;
 - a load type the intrinsic does not return (float).
 
 A store that may write what the conditions or the run-ahead steps read stops the branch, as for any load (`findSafeDistance` now also checks the chase loads).
 
-**Distance.** Every branch that needs the chase gets the same distance, `-riscv-ns-swp-pred-load-distance` (default **1**, at most the speculative distance). The loop's other branches keep theirs (4 by default). Why 1:
+**Distance.** Every branch that needs the chase or the bit gets the same distance, `-riscv-ns-swp-pred-load-distance` (default **1**, at most the speculative distance). The loop's other branches keep theirs (4 by default). Why 1:
 - A run-ahead copy is as serial as the chase itself: each step loads through the one before. Running it further ahead hides nothing more. dijkstra's walk gains the same at D = 1, 2 and 4 (and the gem5 test walk at D = 1 to 16).
-- Each entry pays for D steps before the loop, which a loop of few iterations per entry never recovers.
+- Each entry pays for D steps before the loop. Loops that run about one iteration per entry, such as lout's `Child()` walks, gain nothing from them and lose more the larger D is: typeset +0.0%, +0.7% and +2.6% at D = 1, 2 and 4 (with the function branch budget raised, against the same compiler without predicated loads).
 
 ### 7.3 Example
 
@@ -248,15 +252,21 @@ At D = 4 the preheader has 4 `ld.nz` + `bmovc_bne` pairs and the run-ahead copy 
 
 | Test | Checks |
 |---|---|
-| `CodeGen/RISCV/ns-branch-condition-pipelining-chase.ll` | `.nz`: the walk (IR and assembly, at D = 2 and at the default 1), two branches sharing one run-ahead copy, a loop whose counter branch keeps the speculative distance while its walk gets 1; rejected: a scan, a store that may clobber the chase, a store that may write only the next pointers, a float load, a load through a global, lout's `Child()` and a loop that continues while its next pointer is null (no non-null exit); nothing changes without the feature or with the flag |
+| `CodeGen/RISCV/ns-branch-condition-pipelining-chase.ll` | `.nz`: the walk (IR and assembly, at D = 2 and at the default 1), two branches sharing one run-ahead copy, a loop whose counter branch keeps the speculative distance while its walk gets 1; rejected: a scan, a store that may clobber the chase, a store that may write only the next pointers, a float load, a load through a global; nothing changes without the feature or with the flag |
+| `CodeGen/RISCV/ns-branch-condition-pipelining-validity.ll` | the validity bit (at D = 2, and a key search at the default 1): a circular list (exit on true), a key search (continue on true), lout's `Child()`, a chase step that no condition loads, a loop that continues while the next pointer is null; rejected: a latch that cannot be computed ahead, a latch loading a float, a store that may write only the next pointers |
 
 ### 7.5 How it was checked (2026-12-21)
 
 - **Lit:** `CodeGen/RISCV` + `MC/RISCV` fail the same 1,714 tests by name as before.
-- **Mutations:** 7 deliberate breakages, each caught by the test above: the `.nz` predicate on the address instead of the base; the exit direction ignored; `.nz` roots unchecked; chase loads not memory-checked; the flag or the feature ignored; the distance option ignored.
+- **Mutations:** 13 deliberate breakages, each caught by the two tests above:
+  - the `.nz` predicate on the address instead of the base; the exit direction ignored;
+  - the validity bit's continue condition not inverted; a load without its bit;
+  - `.nz` roots unchecked; scans allowed; chase loads not memory-checked;
+  - each run-ahead step on the next iteration's bit; the flag or the feature ignored; `v(0) = 0`;
+  - the distance option ignored.
 - **Nothing changes with the flag:** with `-riscv-ns-disable-pred-loads`, every MiBench, musl and compiler-rt object is byte-identical to the compiler without this change.
 - **On gem5:**
-  - **A test program:** dijkstra's walk as C, compiled by this pass, with poisoned pointers past every list's end. It gives the right result in every check, at D = 1 (the default), 2, 3 and 4.
+  - **A test program:** the walk, a key search, a circular list and lout's `Child()` as C, compiled by this pass, with poisoned pointers past every stopping point. It gives the right result in all 256 checks, at D = 1 (the default), 2, 3 and 4.
   - **Exact counts:** gem5 commits exactly the predicated loads, and the off ones, that the pipelining's shape predicts.
 - **Address audits** (gem5 execution traces, at D = 4):
   - **The test program:** every address a predicated load reads while on is read by the same program built without predicated loads.

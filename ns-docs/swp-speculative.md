@@ -2,7 +2,7 @@
 
 **Status (2026-12-21):** on by default. The opt-in flag this record uses was replaced by `-riscv-ns-disable-swp-speculative`, which turns it off; see the optimization guide (2.3, 2.5) for the measurements when the default changed. The rest of this record describes the change as it was made.
 
-**Since 2026-12-21, with `xnspload`,** a speculative loop that runs while a chased pointer is non-null may also chase it and load through it in its conditions. The loads become predicated loads that are on only in iterations that run. Here, "no loads in a speculative condition" holds only without the feature or with `-riscv-ns-disable-pred-loads`. See [predicated-loads.md](predicated-loads.md) §7 and the optimization guide's 2.9.
+**Since 2026-12-21, with `xnspload`,** a speculative loop may also chase a pointer and load through it in its conditions. The loads become predicated loads that are on only in iterations that run. Here, "no loads in a speculative condition" holds only without the feature or with `-riscv-ns-disable-pred-loads`. See [predicated-loads.md](predicated-loads.md) §7 and the optimization guide's 2.9.
 
 Record of the change to `RISCVBranchConditionPipelining` that lets it pipeline loops without a computable trip count, and of how it was verified. Branch `swp-speculative`, on top of `archit-debug` (`b553d41cb062`: `non-spec` `5dbf685` + Mitchell's `acb2007` + his uncommitted paired-condition patch). Written 2026-11-10.
 
