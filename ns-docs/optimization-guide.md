@@ -6,7 +6,7 @@ What the Non-Spec compiler flags do, when to change them, and what to watch for.
 - the queue depth is 63 (3.1, 3.3);
 - the sha caveat (1.4), the gem5 recipe (6.3) and a new section on known issues (10).
 
-The pipelining survey, `-riscv-ns-swp-survey` (2.8), was added the same day, on top of `a1073bf94e6f`. On 2026-12-21, speculative pipelining (2.3) and shift recurrences (2.5) became on by default; their flags are now `-riscv-ns-disable-swp-speculative` and `-riscv-ns-disable-swp-shift-recurrences`. Toggles (2.6) followed the same day: `-riscv-ns-disable-swp-toggles`.
+The pipelining survey, `-riscv-ns-swp-survey` (2.8), was added the same day, on top of `a1073bf94e6f`. On 2026-12-21, speculative pipelining (2.3) and shift recurrences (2.5) became on by default; their flags are now `-riscv-ns-disable-swp-speculative` and `-riscv-ns-disable-swp-shift-recurrences`. Toggles (2.6) followed the same day: `-riscv-ns-disable-swp-toggles`. On 2026-12-22, on top of `5515634b58f3`, condition push placement (5.9 to 5.11) was added, on by default: a conditional `pb`'s push moves away from its `pb`, and the scheduler computes the condition early in its block. Its flags turn it off with `=false` (`=0` for the lead).
 
 The other files in `ns-docs/` hold the design and measurements behind the newer options. This guide links to them and does not repeat them. The original example outputs in sections 2–5 came from the `llc-dev` build at `302081b0c246` and have not been regenerated for the newer defaults.
 
@@ -48,6 +48,11 @@ The other files in `ns-docs/` hold the design and measurements behind the newer 
 | `-riscv-ns-disable-call-target-hoisting` | call-target hoisting on | 5.6 |
 | `-riscv-ns-hoist-call-target-max-freq-ratio=N` | 1 (0 = no limit) | 5.7 |
 | `-riscv-ns-disable-branch-reg-hints` | hints on | 5.8 |
+| `-riscv-ns-hoist-paired-push` | true | 5.9 |
+| `-riscv-ns-hoist-push-after-target` | true | 5.10 |
+| `-riscv-ns-branch-cond-lead=N` | 8 (0 = off) | 5.11 |
+| `-riscv-ns-branch-cond-lead-weak-edges` | true | 5.11 |
+| `-riscv-ns-branch-cond-lead-skip-constants` | true | 5.11 |
 | `-mtune=pbtb-o3` (a Clang option, not `-mllvm`) | generic tuning | [9](#9-tuning-for-the-gem5-core) |
 
 Everything is on by default except the survey (`-riscv-ns-swp-survey`), which only writes a report. The three feature disables of 2.3, 2.5 and 2.6 only set the default: a loop's annotation can still turn the feature on for that loop ([loop annotations](loop-annotations.md)). The pass disables are compile-wide kill switches.
@@ -82,6 +87,7 @@ Everything is on by default except the survey (`-riscv-ns-swp-survey`), which on
 | IR | Generic `HardwareLoops`, which asks `RISCVTTIImpl::isHardwareLoopProfitable` | `RISCVTargetTransformInfo.cpp` | 4 |
 | SelectionDAG | Branchless integer select fallback in `lowerSELECT` (not a separate pass) | `RISCVISelLowering.cpp` | [8](#8-branchless-integer-selects) |
 | Before RA | Machine loop fission (`riscv-loop-fission-decomposed-branch`) | `RISCVLoopFission.cpp` | 3.2, 3.3 |
+| Before RA | The condition lead, a DAG mutation in the machine scheduler (`machine-scheduler`) | `RISCVTargetMachine.cpp` | 5.11 |
 | After RA | Pseudo expansion (`riscv-expand-pseudo`) | `RISCVExpandPseudoInsts.cpp` | 5.1 |
 | After RA | Branch setup hoisting and B-register hints (`riscv-branch-setup-hoisting`), then the B-register allocator | `RISCVBranchSetupHoisting.cpp` | 5.2 to 5.8 |
 | After the B-register allocator | Unused callee-saved B-register saves removed (`riscv-prune-branch-reg-saves`) | `RISCVPruneBranchRegSaves.cpp` | none (2.7, 4) |
@@ -113,7 +119,7 @@ The order matters:
 | pipelining | `Number of loops whose conditions were pipelined`, `Number of branches given a condition queue`, `Number of loops without a trip count whose conditions were pipelined`, `Number of loops with a trip count whose toggle conditions were pipelined in place` |
 | machine fission | `Number of loops split into compute/consume pairs` |
 | pseudo expansion | `Number of jumps after a conditional PB moved to their own block`, `Number of jumps to the next block removed instead of expanded`, `Number of hardware loops with more than one entry` |
-| hoisting | `Number of BMOV instructions able to be hoisted`, `Number of BMOVS hoisted less far to keep enough B-registers free`, `Number of branches given a preferred B-register`, `Number of hoist points rejected for running too often compared with a point the setup was already hoisted to` |
+| hoisting | `Number of BMOV instructions able to be hoisted`, `Number of paired condition pushes moved up within their block`, `Number of instructions the paired condition pushes moved above`, `Number of BMOVS hoisted less far to keep enough B-registers free`, `Number of branches given a preferred B-register`, `Number of hoist points rejected for running too often compared with a point the setup was already hoisted to` |
 | save pruning | `Number of callee-saved B-registers saved but never assigned` |
 
 IR fission has no counter. With `-debug-only`, it prints `fission: transformed <function> trip count <n>`.
@@ -478,6 +484,7 @@ These rules always apply and no flag changes them:
 - A setup stops at a call, inline asm, an indirect branch, or anything it depends on.
 - A setup is never left in a loop it was not in, but it can pass through one to a block before it.
 - A queue's setups from pipelining never move.
+- A setup never passes an earlier setup of its own branch, so the code keeps `bmovs`, `bmovt`, `bmovc` in this order. A `bmovc` never passes its own `pb`, and a loop branch's paired `bmovc` never leaves its block (5.9).
 - When a function uses more B-registers than can be assigned, each `bmovs` moves only as far as keeps the number live at once within that. The most frequently run branches are placed first.
 
 The examples in this section use `-riscv-ns-disable-software-pipelining` to keep them short. `relax` and `straight` contain calls, so pipelining would leave them alone anyway.
@@ -603,6 +610,63 @@ The examples in this section use `-riscv-ns-disable-software-pipelining` to keep
   - With hoisting off, `clamp_below`'s seven branches get `b0 b1 b0 b0 b1 b1 b0` without hints, and `b0` to `b6` with them.
 - Its counter is `Number of branches given a preferred B-register`.
 
+### 5.9 to 5.11: where the condition push goes
+
+A `bmovc` resolves at execute, so its `pb` waits at dispatch unless the push has executed by the time the `pb` is fetched. Until 2026-12-22, almost every conditional `pb`'s `bmovc` sat immediately before it (99.7% outside queues and hardware loops), with the instructions computing the condition just above. These three options move the push, and the condition, earlier. Design, checks and measurements: [condition-push-placement.md](condition-push-placement.md). The example is `ns-condition-push-placement.ll`'s `digits`:
+
+```c
+long digits(const unsigned char *s) {
+  long n = 0;
+  unsigned d;
+  while ((d = *s - '0') < 10) { n = 10 * n + d; s++; }
+  return n;
+}
+```
+
+```asm
+# default                        # all three off
+.LBB0_2:                         .LBB0_2:
+    lbu        a4, 0(a1)             slli       a4, a0, 1
+    sext.w     a5, a2                slli       a0, a0, 3
+    addi       a2, a4, -48           lbu        a5, 0(a1)
+    bmovc_bltu b1, a2, a3            add        a0, a0, a4
+    slli       a4, a0, 1             sext.w     a2, a2
+    slli       a0, a0, 3             add        a0, a0, a2
+    add        a0, a0, a4            addi       a2, a5, -48
+    add        a0, a0, a5            addi       a1, a1, 1
+    addi       a1, a1, 1             bmovc_bltu b1, a2, a3
+.Lns_bltu_1:                     .Lns_bltu_1:
+    pb         b1                    pb         b1
+```
+
+- **Measured** (23 MiBench small runs in gem5, every build with `-falign-functions=16 -falign-loops=16`): all three together 0.9995 of the cycles under generic tuning and 0.9956 under `-mtune=pbtb-o3`; total `pb` dispatch stall unchanged. A push 1–3 instructions earlier in its block gives no real lead. Real effects: susan-edges −7.2% under `pbtb-o3`; fft-forward +2.0% under generic tuning, from mispredicts that follow code addresses, not the schedule ([condition-push-placement.md](condition-push-placement.md) 5).
+- **Without the 16-byte alignment, don't judge them on single runs:** moving code by a few bytes changed single runs by −19% to +11% for the same three options (1.4).
+
+### 5.9 `-riscv-ns-hoist-paired-push`
+
+- **Default:** true.
+- **What the default does:** when a loop branch's `bmovs` and `bmovt` leave the loop, its push (the paired push) used to stay exactly in place. It now moves up within its own block, to the producer of an operand or the first other hazard. Inside the block no path skips the `pb`, so the push still pairs with exactly one `pb`. It never leaves the block: on a path inside the loop that skips the `pb`, it would leave surplus bits that no per-iteration reset clears.
+- **With `=false`,** the paired push stays right before its `pb`: in `digits`, the load and the compare still come first (5.11), but the `bmovc` stays last.
+- **Measured:** alone, 0.9992 (generic) and 1.0003 (`pbtb-o3`). It moves 11.6K pushes in MiBench, most by 1–2 instructions.
+- Counters: `Number of paired condition pushes moved up within their block`, `Number of instructions the paired condition pushes moved above`.
+
+### 5.10 `-riscv-ns-hoist-push-after-target`
+
+- **Default:** true.
+- **What the default does:** setup hoisting handles a branch's setups in the order the expansion emits them, `bmovs`, `bmovt`, `bmovc`. By the time the push is hoisted, its `bmovt` has moved away, so the push follows its operand up like any other setup, and into earlier blocks when its operand is computed there (with every check of 5.2 to 5.4).
+- **With `=false`,** the order is the old `bmovs`, `bmovc`, `bmovt`: the push meets its own `bmovt`, still right above it, and stops. No ordinary branch's push moved at all.
+- **Example,** `ns-condition-push-placement.ll`'s `later`: `c = a * b; ...; if (a > 0) ...; if (c > 0) ...`. By default the second branch's push is hoisted into the entry block, right after the `mul`, above the first branch's `pb`. With `=false` it stays in its own block, right before its `pb`.
+- **Measured:** alone, 0.9993 (generic) and 0.9997 (`pbtb-o3`). With 5.9 and 5.11, about 34K MiBench pushes end up away from their `pb` (without them, only the 1.1K of pipelining queues), 4.7K of them in an earlier block.
+
+### 5.11 `-riscv-ns-branch-cond-lead=N`
+
+- **Default:** 8. 0 turns it off.
+- **What the default does:** when a pre-RA scheduling region ends at a conditional branch, the edges from the instructions computing the branch's operands get a latency of at least N cycles, so the condition's chain is scheduled early in the block. The push does not exist yet; 5.9 and 5.10 move it up after the chain. In `digits`, the load and the compare come first in the default column.
+- **`-riscv-ns-branch-cond-lead-weak-edges`** (default true): under an out-of-order model such as `-mtune=pbtb-o3`, the scheduler uses latency only as a late tie-breaker, never in the block's last issue cycle, so the latency alone does nothing there. The producers therefore also get weak edges to the region's other instructions, which the scheduler honors before pressure, resources and latency in both kinds of model. With `=false` the latency is all that is left.
+- **`-riscv-ns-branch-cond-lead-skip-constants`** (default true): an operand whose computation reads nothing from outside the region (`li`, `lui`+`addi`) gets neither the latency nor the weak edges; computing a constant early gains nothing. With `=false` the constant's chain goes to the top of the block too.
+- **Measured:** alone, 1.0010 (generic) and 0.9957 (`pbtb-o3`); it reschedules about 3,300–3,600 MiBench functions. Leads of 8 and 16 gave the same code on the test files under generic tuning.
+- **Use 0** for an A/B comparison of the schedule, or to rule the scheduler out (6.4).
+
 ---
 
 ## 6. Recipes
@@ -659,8 +723,9 @@ Turn the passes off one at a time, roughly from the most to the least intrusive:
 3. `-riscv-ns-disable-ir-loop-fission`
 4. `-disable-loop-fission-decomposed-branch`
 5. `-riscv-ns-branchless-select=false`
-6. `-riscv-ns-disable-branch-setup-hoisting`
+6. `-riscv-ns-disable-branch-setup-hoisting` (or, to keep the other setups hoisted, `-riscv-ns-hoist-push-after-target=false -riscv-ns-hoist-paired-push=false`)
 7. `-riscv-ns-disable-hardware-loops`
+8. `-riscv-ns-branch-cond-lead=0`
 
 Add `-verify-machineinstrs`, except with `-riscv-ns-disable-split-exit-jumps` (5.1). The verifier can also fail for reasons unrelated to these passes (`swp-speculative.md` 6).
 
@@ -713,7 +778,8 @@ handling, tests and the recorded GSM result.
   cycle from fetch, 5-cycle loads, its units and latencies, an 8-cycle
   mispredict), 16-byte function and loop alignment for its fetch blocks, and
   64-byte cache lines. The Non-Spec passes run after scheduling and do not
-  change.
+  change. The condition lead (5.11) acts inside the scheduler; under this
+  model it works through its weak edges.
 - **Effect:** -4.6% on stringsearch, -0.7% on dijkstra and +0.25% on
   basicmath, all from the loop alignment: the model alone is neutral on
   cycles. The alignment also makes cycle counts nearly independent of where

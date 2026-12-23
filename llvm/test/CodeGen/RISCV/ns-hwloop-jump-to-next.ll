@@ -9,12 +9,16 @@
 define void @two_loops(ptr %p, ptr %q, i64 %n, i64 %m) {
 ; CHECK-LABEL: two_loops:
 ; CHECK-NOT:     .Lns_j_
+; Both loops' count pushes are hoisted to the entry with their setups
+; (-riscv-ns-hoist-push-after-target).
 ; CHECK:         bmovc_loop [[L1:b[0-9]+]], -1(a2)
+; CHECK:         bmovc_loop [[L2:b[0-9]+]], -1(a3)
 ; CHECK:       .Lns_loop_{{[0-9]+}}:
 ; CHECK-NEXT:    pb [[L1]]
-; CHECK-NOT:     {{bmovs|bmovt|pb}}
-; CHECK:         bmovc_bge
-; CHECK:         bmovc_loop [[L2:b[0-9]+]], -1(a3)
+; The first loop's exit falls through to %mid, with no jump in between.
+; CHECK-NEXT:  # %mid
+; CHECK-NEXT:  .Lns_bge_{{[0-9]+}}:
+; CHECK-NEXT:    pb
 ; CHECK:       .Lns_loop_{{[0-9]+}}:
 ; CHECK-NEXT:    pb [[L2]]
 ; CHECK-NOT:     .Lns_j_

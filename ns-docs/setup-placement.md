@@ -6,6 +6,8 @@ Unlike `-riscv-ns-swp-speculative` and `-riscv-ns-swp-shift-recurrences`, these 
 
 Verification is done in layers, as in `swp-speculative.md`.
 
+Where the condition push (`bmovc`) goes, and the order in which this pass handles a branch's setups, changed later (2026-12-22, on by default): [condition-push-placement.md](condition-push-placement.md).
+
 ---
 
 ## 1. Why

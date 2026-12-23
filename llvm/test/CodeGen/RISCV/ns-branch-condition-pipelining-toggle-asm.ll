@@ -14,7 +14,10 @@ define i64 @reentry_toggle(ptr %a, i64 %m, i64 %n) {
 ; The other setups are hoisted to the entry, but not the queue's.
 ; CHECK-NOT:     .Lns_q_
 ; CHECK:       # %outer
-; CHECK:         li [[T:a[0-9]+]], 0
+; The inner loop is still counted by a hardware loop. Its count push follows
+; its target setup up (-riscv-ns-hoist-push-after-target).
+; CHECK:         bmovc_loop [[LOOP:b[0-9]+]],
+; CHECK-NEXT:    li [[T:a[0-9]+]], 0
 ; CHECK-NEXT:    bmovs [[Q:b[0-9]+]], .Lns_q_
 ; CHECK-NEXT:    bmovt [[Q]],
 ; The prologue queues iterations 0-3: t is 0, 1, 0, 1.
@@ -22,8 +25,6 @@ define i64 @reentry_toggle(ptr %a, i64 %m, i64 %n) {
 ; CHECK-NEXT:    bmovc_beq [[Q]], [[ONE:a[0-9]+]], zero
 ; CHECK-NEXT:    bmovc_beq [[Q]], zero, zero
 ; CHECK-NEXT:    bmovc_beq [[Q]], [[ONE]], zero
-; The inner loop is still counted by a hardware loop.
-; CHECK-NEXT:    bmovc_loop [[LOOP:b[0-9]+]],
 ; CHECK:       # %latch
 ; CHECK-NEXT:    #
 ; CHECK-NEXT:    xori [[T]], [[T]], 1

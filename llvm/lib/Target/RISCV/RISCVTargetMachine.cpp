@@ -17,6 +17,7 @@
 #include "RISCVTargetObjectFile.h"
 #include "RISCVTargetTransformInfo.h"
 #include "TargetInfo/RISCVTargetInfo.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
 #include "llvm/CodeGen/GlobalISel/IRTranslator.h"
@@ -306,6 +307,130 @@ bool RISCVTargetMachine::isNoopAddrSpaceCast(unsigned SrcAS,
   return true;
 }
 
+// Non-Spec: a pb's condition push (BMOVC) has to execute before the pb is
+// fetched, so a conditional branch needs its operands long before the end of
+// its block, not just by the time it issues. RISCVExpandPseudo only creates the
+// push after both schedulers, so tell the pre-RA scheduler here: the edges from
+// the instructions computing a conditional branch's operands to the region's
+// exit get a latency of at least this many cycles. The condition's chain is
+// then scheduled early in its block, and the push, which branch setup hoisting
+// moves up to the producer of its operand, can follow it up. On by default
+// (ns-docs/condition-push-placement.md); =0 turns it off.
+static cl::opt<unsigned> NSBranchConditionLead(
+    "riscv-ns-branch-cond-lead", cl::Hidden, cl::init(8),
+    cl::desc("Have the pre-RA machine scheduler compute a conditional "
+             "branch's operands at least this many cycles before the end of "
+             "its block (0: off)"));
+
+// A latency only binds an in-order model: with an out-of-order one
+// (MicroOpBufferSize > 0, e.g. -mtune=pbtb-o3) GenericScheduler assumes the
+// window hides latency and consults it only as a late tie-breaker, never in the
+// last issue cycle of a block, which is where the condition sits. So the
+// producers also get weak edges to the region's other instructions: a weak edge
+// never holds an instruction back, but GenericScheduler's Weak heuristic, which
+// ranks above region pressure, resources and latency in both kinds of model,
+// then schedules those instructions below the producers (bottom-up) or after
+// them (top-down).
+static cl::opt<bool> NSBranchConditionWeakEdges(
+    "riscv-ns-branch-cond-lead-weak-edges", cl::Hidden, cl::init(true),
+    cl::desc("With -riscv-ns-branch-cond-lead, also give the instructions "
+             "computing a conditional branch's operands weak edges to the "
+             "region's other instructions"));
+
+// A constant operand (lui, addi from constants, li) depends on nothing, so it
+// gains nothing from being computed early; giving its chain the lead and the
+// weak edges only puts it ahead of the instructions that matter and reorders
+// the block for nothing (in musl's frexpl it put the 0x7fff mask ahead of the
+// exponent test it masks). So only producers whose chain reads a value from
+// outside the region (a register live into it, or memory) get the lead and the
+// weak edges.
+static cl::opt<bool> NSBranchConditionSkipConstants(
+    "riscv-ns-branch-cond-lead-skip-constants", cl::Hidden, cl::init(true),
+    cl::desc("With -riscv-ns-branch-cond-lead, leave out the operands whose "
+             "computation reads nothing from outside the region"));
+
+namespace {
+/// Whether \p SU and everything it depends on in the region read nothing from
+/// outside it: no memory, and no register defined before the region.
+bool isConstantChain(SUnit *SU) {
+  SmallVector<SUnit *, 8> Work = {SU};
+  SmallPtrSet<SUnit *, 8> Seen;
+  while (!Work.empty()) {
+    SUnit *Cur = Work.pop_back_val();
+    if (!Seen.insert(Cur).second)
+      continue;
+    const MachineInstr *MI = Cur->getInstr();
+    if (!MI || MI->mayLoad() || MI->hasUnmodeledSideEffects())
+      return false;
+    for (const MachineOperand &MO : MI->explicit_uses()) {
+      if (!MO.isReg() || !MO.getReg() || MO.isUndef() ||
+          MO.getReg() == RISCV::X0)
+        continue;
+      auto Def = find_if(Cur->Preds, [&](const SDep &D) {
+        return D.getKind() == SDep::Data && D.getReg() == MO.getReg() &&
+               !D.getSUnit()->isBoundaryNode();
+      });
+      if (Def == Cur->Preds.end())
+        return false; // live into the region
+      Work.push_back(Def->getSUnit());
+    }
+  }
+  return true;
+}
+
+class RISCVNSBranchConditionLead : public ScheduleDAGMutation {
+  unsigned Lead;
+
+public:
+  explicit RISCVNSBranchConditionLead(unsigned Lead) : Lead(Lead) {}
+
+  void apply(ScheduleDAGInstrs *DAG) override {
+    SUnit &Exit = DAG->ExitSU;
+    const MachineInstr *Branch = Exit.getInstr();
+    if (!Branch || !Branch->isConditionalBranch())
+      return;
+    SmallVector<SUnit *, 2> Producers;
+    for (SDep &In : Exit.Preds) {
+      if (In.getKind() != SDep::Data)
+        continue;
+      SUnit *Def = In.getSUnit();
+      if (NSBranchConditionSkipConstants && isConstantChain(Def))
+        continue;
+      if (!is_contained(Producers, Def))
+        Producers.push_back(Def);
+      if (In.getLatency() >= Lead)
+        continue;
+      for (SDep &Out : Def->Succs)
+        if (Out.getSUnit() == &Exit && Out.getKind() == SDep::Data &&
+            Out.getReg() == In.getReg())
+          Out.setLatency(Lead);
+      In.setLatency(Lead);
+      Def->setHeightDirty();
+      Exit.setDepthDirty();
+    }
+    if (!NSBranchConditionWeakEdges || Producers.empty())
+      return;
+
+    // The condition's chain: the producers and everything they depend on.
+    // Every other instruction of the region gets a weak edge from each producer
+    // (addEdge refuses any that would close a cycle).
+    SmallPtrSet<SUnit *, 32> Chain;
+    SmallVector<SUnit *, 32> Work(Producers.begin(), Producers.end());
+    while (!Work.empty()) {
+      SUnit *SU = Work.pop_back_val();
+      if (SU->isBoundaryNode() || !Chain.insert(SU).second)
+        continue;
+      for (const SDep &Pred : SU->Preds)
+        Work.push_back(Pred.getSUnit());
+    }
+    for (SUnit *Producer : Producers)
+      for (SUnit &SU : DAG->SUnits)
+        if (!Chain.contains(&SU))
+          DAG->addEdge(&SU, SDep(Producer, SDep::Weak));
+  }
+};
+} // end anonymous namespace
+
 ScheduleDAGInstrs *
 RISCVTargetMachine::createMachineScheduler(MachineSchedContext *C) const {
   ScheduleDAGMILive *DAG = createSchedLive(C);
@@ -319,6 +444,10 @@ RISCVTargetMachine::createMachineScheduler(MachineSchedContext *C) const {
   const RISCVSubtarget &ST = C->MF->getSubtarget<RISCVSubtarget>();
   if (!DisableVectorMaskMutation && ST.hasVInstructions())
     DAG->addMutation(createRISCVVectorMaskDAGMutation(DAG->TRI));
+
+  if (NSBranchConditionLead)
+    DAG->addMutation(
+        std::make_unique<RISCVNSBranchConditionLead>(NSBranchConditionLead));
 
   return DAG;
 }

@@ -103,15 +103,17 @@ exit:
 }
 
 ; An ordinary conditional branch is set up by one BMOVC, which reads and
-; writes its register: it is no queue, so its setup is still hoisted.
+; writes its register: it is no queue, so its setup is still hoisted. The first
+; branch's BMOVC follows its target setup up to the top of the block
+; (-riscv-ns-hoist-push-after-target); the second's stops at the LI it reads.
 define void @two_ifs(ptr %p, i64 %a, i64 %b) {
 ; ASM-LABEL: two_ifs:
 ; ASM:         bmovs [[B0:b[0-9]+]], [[L0:.Lns_bge_[0-9]+]]
 ; ASM-NEXT:    bmovt [[B0]], {{.LBB[0-9_]+}}
+; ASM-NEXT:    bmovc_bge [[B0]], zero, a1
 ; ASM-NEXT:    bmovs [[B1:b[0-9]+]], [[L1:.Lns_blt_[0-9]+]]
 ; ASM-NEXT:    bmovt [[B1]], {{.LBB[0-9_]+}}
-; ASM:         bmovc_bge [[B0]], zero, a1
-; ASM-NEXT:  [[L0]]:
+; ASM:       [[L0]]:
 ; ASM-NEXT:    pb [[B0]]
 ; ASM:         bmovc_blt [[B1]], a2, {{a[0-9]+}}
 ; ASM-NEXT:  [[L1]]:

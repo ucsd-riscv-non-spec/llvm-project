@@ -71,7 +71,24 @@ static cl::opt<bool> DisableCallTargetHoisting(
              "hoisting it together with the AUIPC that computes its target"),
     cl::init(false));
 
+// Both on by default; =false turns each off
+// (ns-docs/condition-push-placement.md).
+static cl::opt<bool> HoistPairedPush(
+    "riscv-ns-hoist-paired-push", cl::Hidden, cl::init(true),
+    cl::desc("Move the condition push of a loop branch whose source and target "
+             "setups left the loop up within its own block, as far as its "
+             "operands allow"));
+
+static cl::opt<bool> HoistPushAfterTarget(
+    "riscv-ns-hoist-push-after-target", cl::Hidden, cl::init(true),
+    cl::desc("Hoist a branch's condition push after its target setup, in "
+             "program order, so that the target setup no longer stops it"));
+
 STATISTIC(NumBMOVHoisted, "Number of BMOV instructions able to be hoisted");
+STATISTIC(NumPairedPushHoisted,
+          "Number of paired condition pushes moved up within their block");
+STATISTIC(NumPairedPushDistance,
+          "Number of instructions the paired condition pushes moved above");
 STATISTIC(NumBMOVSLimited,
           "Number of BMOVS hoisted less far to keep enough B-registers free");
 STATISTIC(NumBRegHints, "Number of branches given a preferred B-register");
@@ -890,6 +907,12 @@ static bool hasPairedCondition(const MachineInstr &Branch,
   return false;
 }
 
+static MachineBasicBlock::iterator
+scanBlockBackward(MachineBasicBlock *BB,
+                  MachineBasicBlock::reverse_iterator From, const SetupGroup &G,
+                  const TargetRegisterInfo &TRI, const MachineInstr *OwnBranch,
+                  bool &HazardFound, const MachineInstr **HazardMI);
+
 bool RISCVBranchSetupHoisting::scheduleBranchSetup(
     MachineInstr *MI, MachineInstr *S, MachineInstr *T, MachineInstr *C,
     BRegLiveness &Liveness, bool LimitPressure) {
@@ -909,13 +932,25 @@ bool RISCVBranchSetupHoisting::scheduleBranchSetup(
 
   // Keep architectural setup order. The dependency checks also prevent a
   // later setup from being moved across an earlier setup of the same B-reg.
-  for (MachineInstr *SetupMI : {S, C, T}) {
+  // RISCVExpandPseudo emits BMOVS, BMOVT, BMOVC, so with the push handled
+  // before the target setup, that setup, still right above it, stops it; it
+  // only moves away afterwards. So by default the push is hoisted last, and it
+  // can follow its operand's producer up. With
+  // -riscv-ns-hoist-push-after-target=false the order is the old one, which
+  // never moved an ordinary branch's push. Either way the code stays BMOVS,
+  // BMOVT, BMOVC: BMOVC reads and writes its B-register, so no BMOVC ever
+  // passes its own BMOVT.
+  SmallVector<MachineInstr *, 3> Order = {S, C, T};
+  if (HoistPushAfterTarget)
+    Order = {S, T, C};
+  for (MachineInstr *SetupMI : Order) {
     if (!SetupMI)
       continue;
 
     // Once the per-iteration resets are removed, speculating even an invariant
     // condition push onto a path that bypasses PB could leave surplus bits.
-    // Keep the paired push in place, and never exempt PB when moving BMOVC.
+    // Keep the paired push out of the general hoisting (see below), and never
+    // exempt PB when moving BMOVC.
     if (SetupMI == C && PairedCondition)
       continue;
 
@@ -966,6 +1001,30 @@ bool RISCVBranchSetupHoisting::scheduleBranchSetup(
                    std::next(SetupMI->getIterator()));
     ++NumBMOVHoisted;
     Changed = true;
+  }
+
+  // Within its own block no path can bypass the PB, so a paired push moved up
+  // there still pairs with exactly one PB. Done after the source and target
+  // setups, which reset the FIFO and so have to stay before it: once they have
+  // left the loop they no longer stop it.
+  if (PairedCondition && HoistPairedPush) {
+    MachineBasicBlock *BB = C->getParent();
+    auto From = std::next(C->getReverseIterator());
+    if (From != BB->rend()) {
+      SetupGroup G(*C);
+      bool HazardFound;
+      MachineBasicBlock::iterator InsertPt = scanBlockBackward(
+          BB, From, G, *TRI, /*OwnBranch=*/nullptr, HazardFound,
+          /*HazardMI=*/nullptr);
+      MachineBasicBlock::iterator CIt(C);
+      if (InsertPt != CIt) {
+        NumPairedPushDistance += std::distance(InsertPt, CIt);
+        BB->splice(InsertPt, BB, CIt);
+        ++NumPairedPushHoisted;
+        ++NumBMOVHoisted;
+        Changed = true;
+      }
+    }
   }
 
   if (!Changed)

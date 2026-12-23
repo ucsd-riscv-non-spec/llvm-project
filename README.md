@@ -15,6 +15,11 @@ Non-speculative RISCV modification to the [LLVM Project](https://github.com/llvm
 	- See RISCVBranchConditionPipelining.cpp and the llvm.riscv.ns.cond.* intrinsics
 - Added the `pbtb-o3` tune CPU (`-mtune=pbtb-o3`): a scheduling model and alignment for the gem5 O3 core
 	- See RISCVSchedPBTBO3.td and [ns-docs/pbtb-o3.md](ns-docs/pbtb-o3.md)
+- Moved each conditional PB's condition push (BMOVC) away from its PB, and the instructions it reads with it
+	- A loop branch's paired push moves up within its block; every other push is hoisted after its target setup,
+	  into earlier blocks too; a pre-RA scheduler mutation computes branch conditions early in their block
+	- See RISCVBranchSetupHoisting.cpp, RISCVTargetMachine.cpp and
+	  [ns-docs/condition-push-placement.md](ns-docs/condition-push-placement.md)
 	
 ## New Compiler Flags
 | Flag                                      | Description                                              |
@@ -24,6 +29,9 @@ Non-speculative RISCV modification to the [LLVM Project](https://github.com/llvm
 | `-riscv-ns-disable-cross-bb-hoisting`     | Disables cross basic block hoisting of BMOV instructions |
 | `-riscv-ns-hoist-max-freq-ratio=N`        | Hoists no BMOV into a block expected to run more than N times as often as its own (default 2, 0 for no limit) |
 | `-riscv-ns-disable-branch-reg-hints`      | Lets the register allocator pick each branch's B-register without a preference |
+| `-riscv-ns-hoist-paired-push=false`       | Keeps a loop branch's paired BMOVC right before its PB (default true: it moves up within its block) |
+| `-riscv-ns-hoist-push-after-target=false` | Hoists a branch's BMOVC before its BMOVT has moved, so the BMOVT stops it (default true: after it, so the BMOVC can follow its operand up) |
+| `-riscv-ns-branch-cond-lead=N`            | Has the pre-RA scheduler compute a conditional branch's operands N cycles before the block's end (default 8, 0 to disable) |
 | `-riscv-ns-disable-software-pipelining`   | Disables branch condition pipelining                     |
 | `-riscv-ns-swp-distance=N`                | Iterations ahead to compute conditions (default 16, max 62) |
 

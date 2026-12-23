@@ -130,8 +130,10 @@ define signext i32 @split_loop() nounwind {
 ; CHECK-LABEL: split_loop:
 ; CHECK-DAG:     bpush b24,
 ; CHECK-DAG:     bpush b25,
-; CHECK:         bmovc_beq b24,
-; CHECK:         bmovc_loop b25,
+; The second loop's count push is hoisted through the first loop to the entry
+; (-riscv-ns-hoist-push-after-target), so the two pushes come in either order.
+; CHECK-DAG:     bmovc_beq b24,
+; CHECK-DAG:     bmovc_loop b25,
 ; CHECK:         pbal {{b[0-9]+}}, ra
 ; CHECK:         pb b25
 ; CHECK-DAG:     bpop b24,
@@ -195,8 +197,9 @@ exit:
   ret void
 }
 
-; Setup hoisting moves both loops' setups into the entry block, so both
-; B-registers are live at once, across the calls in each loop. When the frame
+; Setup hoisting moves both loops' setups, their count pushes included, into
+; the entry block, so both B-registers are live at once, across the calls in
+; each loop. When the frame
 ; saved only one, the late allocator split its live range with a copy between
 ; B-registers, which crashed the assembly printer.
 define void @either_loop(i1 %c) {
@@ -206,8 +209,8 @@ define void @either_loop(i1 %c) {
 ; CHECK:         bmovs [[A:b2[45]]], .Lns_loop_
 ; CHECK:         bmovs [[B:b2[45]]], .Lns_loop_
 ; CHECK:         bmovc_loop [[A]],
-; CHECK:         pb [[A]]
 ; CHECK:         bmovc_loop [[B]],
+; CHECK:         pb [[A]]
 ; CHECK:         pb [[B]]
 ; CHECK-DAG:     bpop b24,
 ; CHECK-DAG:     bpop b25,

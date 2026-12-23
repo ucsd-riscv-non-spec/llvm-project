@@ -786,11 +786,11 @@ define ptr @run_ahead_walk(ptr %head) nounwind {
 ; CHECK-NEXT:    # =>This Inner Loop Header: Depth=1
 ; CHECK-NEXT:    ld a0, 16(a0)
 ; CHECK-NEXT:    ld a2, 16(a0)
-; CHECK-NEXT:    ld.nz a1, 16(a1)
 ; CHECK-NEXT:    bmovc_bne b0, a2, zero
+; CHECK-NEXT:    ld.nz a1, 16(a1)
 ; CHECK-NEXT:  .Lns_bne_0:
 ; CHECK-NEXT:    pb b0
-; CHECK-NEXT:  .LBB51_2: # %exit
+; CHECK-NEXT:  # %bb.2: # %exit
 ; CHECK-NEXT:  .Lns_return_51:
 ; CHECK-NEXT:    pb b1
 entry:
